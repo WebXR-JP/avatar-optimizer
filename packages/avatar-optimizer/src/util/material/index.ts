@@ -7,7 +7,7 @@
 
 import { getMToonRenderOrder } from '@webxr-jp/mtoon-atlas'
 import { err, ok, Result } from 'neverthrow'
-import { Mesh, Object3D } from 'three'
+import { DoubleSide, Mesh, Object3D } from 'three'
 import {
   AtlasImageMap,
   MToonLikeMaterial,
@@ -22,6 +22,7 @@ export type {
   MaterialInfo,
   MaterialSlotInfo,
   MeshGroup,
+  MeshGroupKey,
   OutlineWidthMode,
   RenderMode,
 } from './types'
@@ -42,6 +43,23 @@ export function getRenderMode(
   }
   if (material.alphaTest > 0) return 'alphaTest'
   return 'opaque'
+}
+
+/**
+ * マテリアルが両面表示か
+ */
+export function isDoubleSidedMaterial(material: MToonLikeMaterial): boolean {
+  return material.side === DoubleSide
+}
+
+/**
+ * レンダーモードと両面表示から、統合メッシュのグループのキーを作る
+ */
+export function getMeshGroupKey(
+  renderMode: import('./types').RenderMode,
+  doubleSided: boolean,
+): import('./types').MeshGroupKey {
+  return doubleSided ? `${renderMode}_doubleSided` : renderMode
 }
 
 /**

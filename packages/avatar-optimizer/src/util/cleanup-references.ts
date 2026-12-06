@@ -19,11 +19,12 @@ import {
   type Texture,
 } from 'three'
 import { type AtlasImageMap, MTOON_TEXTURE_SLOTS } from '../types'
+import { getMeshGroupKey, isDoubleSidedMaterial } from './material'
 import type {
   CombinedMeshResult,
   MaterialInfo,
   MeshGroup,
-  RenderMode,
+  MeshGroupKey,
 } from './material/types'
 
 /**
@@ -342,14 +343,14 @@ export function updateVRMMaterials(
  *
  * @param vrm - 対象の VRM インスタンス
  * @param removedMeshes - シーンから削除されたメッシュの Set
- * @param materialInfos - 元のマテリアル情報配列（renderMode ごとの type 集計用）
+ * @param materialInfos - 元のマテリアル情報配列（グループごとの type 集計用）
  * @param groups - 結合されたメッシュグループマップ
  */
 export function updateVRMFirstPersonAnnotations(
   vrm: VRM,
   removedMeshes: Set<Object3D>,
   materialInfos: MaterialInfo[],
-  groups: Map<RenderMode, MeshGroup>,
+  groups: Map<MeshGroupKey, MeshGroup>,
 ): void {
   const annotations = vrm.firstPerson?.meshAnnotations
   if (!Array.isArray(annotations)) {
@@ -398,8 +399,8 @@ export function updateVRMFirstPersonAnnotations(
   )
 
   if (hasRemovedAnnotatedMesh) {
-    const typesByRenderMode = new Map<
-      RenderMode,
+    const typesByGroupKey = new Map<
+      MeshGroupKey,
       Set<FirstPersonAnnotationType>
     >()
     for (const info of materialInfos) {
@@ -407,22 +408,26 @@ export function updateVRMFirstPersonAnnotations(
         if (!removedMeshes.has(mesh)) continue
         const type = meshAnnotationTypes.get(mesh)
         if (!type) continue
-        let typeSet = typesByRenderMode.get(info.renderMode)
+        const groupKey = getMeshGroupKey(
+          info.renderMode,
+          isDoubleSidedMaterial(info.material),
+        )
+        let typeSet = typesByGroupKey.get(groupKey)
         if (!typeSet) {
           typeSet = new Set()
-          typesByRenderMode.set(info.renderMode, typeSet)
+          typesByGroupKey.set(groupKey, typeSet)
         }
         typeSet.add(type)
       }
     }
 
-    for (const [renderMode, group] of groups) {
+    for (const [groupKey, group] of groups) {
       const addedMeshes = [group.mesh, group.outlineMesh].filter(
         (m): m is Mesh => m != null,
       )
       if (addedMeshes.length === 0) continue
 
-      const types = typesByRenderMode.get(renderMode)
+      const types = typesByGroupKey.get(groupKey)
       const type: FirstPersonAnnotationType =
         types && types.size === 1 ? [...types][0] : 'auto'
       nextAnnotations.push({ meshes: addedMeshes, type })

@@ -135,6 +135,16 @@ export type RenderMode =
   | 'transparent'
 
 /**
+ * 統合メッシュのグループのキー（レンダーモード × 両面表示）
+ *
+ * 片面のマテリアルはレンダーモード名そのまま、両面表示（side === DoubleSide）の
+ * マテリアルは `_doubleSided` を付ける。結合後の共有マテリアルは side を
+ * 1 値しか持てないため、両面と片面を同じグループにまとめると、口の中など
+ * 裏から見る面が描かれなくなる（または片面の裏が見えてしまう）
+ */
+export type MeshGroupKey = RenderMode | `${RenderMode}_doubleSided`
+
+/**
  * マテリアル情報（アウトライン情報を含む）
  */
 export interface MaterialInfo {
@@ -171,6 +181,10 @@ export interface MeshGroup {
 export interface MaterialSlotInfo {
   /** レンダーモード */
   renderMode: RenderMode
+  /** 両面表示か */
+  doubleSided: boolean
+  /** 所属するグループのキー */
+  groupKey: MeshGroupKey
   /** グループ内でのスロットインデックス */
   slotIndex: number
 }
@@ -210,8 +224,8 @@ export interface CombinedMeshResult {
    * VRM が出力される点に注意。
    */
   atlasSkipped?: AtlasSkipped
-  /** レンダーモードごとのメッシュグループ */
-  groups: Map<RenderMode, MeshGroup>
+  /** レンダーモード × 両面表示ごとのメッシュグループ */
+  groups: Map<MeshGroupKey, MeshGroup>
   /**
    * マテリアルからスロット情報へのマッピング
    *

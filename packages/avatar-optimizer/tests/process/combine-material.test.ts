@@ -1,5 +1,12 @@
 import { MToonMaterial } from '@pixiv/three-vrm'
-import { BufferAttribute, BufferGeometry, Mesh } from 'three'
+import {
+  BackSide,
+  BufferAttribute,
+  BufferGeometry,
+  DoubleSide,
+  FrontSide,
+  Mesh,
+} from 'three'
 import { describe, expect, it } from 'vitest'
 import { combineMToonMaterials } from '../../src/util/material/combine'
 import { packMaterialParameters } from '../../src/util/texture'
@@ -121,6 +128,72 @@ describe('combineMToonMaterials', () => {
     // シャドウ生成は不要なので castShadow=false、影の受け取りは維持
     expect(group.outlineMesh!.castShadow).toBe(false)
     expect(group.outlineMesh!.receiveShadow).toBe(true)
+  })
+
+  it('両面表示のマテリアルは片面とは別のグループにまとめ、DoubleSide のマテリアルを使う', () => {
+    const createTriangleGeometry = (z: number) => {
+      const geo = new BufferGeometry()
+      geo.setAttribute(
+        'position',
+        new BufferAttribute(new Float32Array([0, 0, z, 1, 0, z, 0, 1, z]), 3),
+      )
+      return geo
+    }
+
+    const frontMat = new MToonMaterial({ name: 'front' })
+    frontMat.side = FrontSide
+    const doubleMat = new MToonMaterial({ name: 'double' })
+    doubleMat.side = DoubleSide
+    doubleMat.outlineWidthMode = 'worldCoordinates'
+    doubleMat.outlineWidthFactor = 0.01
+
+    const frontMesh = new Mesh(createTriangleGeometry(0), frontMat)
+    const doubleMesh = new Mesh(createTriangleGeometry(1), doubleMat)
+    // 表情で使うメッシュなど、統合から外したメッシュも両面のグループの材質を使う
+    const excludedDoubleMesh = new Mesh(createTriangleGeometry(2), doubleMat)
+
+    const result = combineMToonMaterials(
+      [
+        {
+          material: frontMat,
+          meshes: [frontMesh],
+          hasOutline: false,
+          outlineWidthMode: 'none',
+          renderMode: 'opaque',
+        },
+        {
+          material: doubleMat,
+          meshes: [doubleMesh, excludedDoubleMesh],
+          hasOutline: true,
+          outlineWidthMode: 'worldCoordinates',
+          renderMode: 'opaque',
+        },
+      ],
+      {},
+      new Set([excludedDoubleMesh]),
+    )
+
+    expect(result.isOk()).toBe(true)
+    const { groups, materialSlotIndex } = result._unsafeUnwrap()
+    expect([...groups.keys()]).toEqual(['opaque', 'opaque_doubleSided'])
+
+    const front = groups.get('opaque')!
+    expect(front.material.side).toBe(FrontSide)
+    expect(front.mesh!.name).toBe('CombinedMToonMesh_opaque')
+
+    const double = groups.get('opaque_doubleSided')!
+    expect(double.material.side).toBe(DoubleSide)
+    expect(double.mesh!.name).toBe('CombinedMToonMesh_opaque_doubleSided')
+    // アウトラインは裏面膨張なので BackSide のまま
+    expect(double.outlineMaterial!.side).toBe(BackSide)
+
+    expect(materialSlotIndex.get(doubleMat)).toEqual({
+      renderMode: 'opaque',
+      doubleSided: true,
+      groupKey: 'opaque_doubleSided',
+      slotIndex: 0,
+    })
+    expect(materialSlotIndex.get(frontMat)?.groupKey).toBe('opaque')
   })
 
   it('should share geometry between main mesh and outlineMesh when all merged meshes have outline', () => {
