@@ -14,7 +14,37 @@ import {
 import { OptimizationError } from '../../types'
 import { editBufferAttribute } from '../mesh/buffer-attribute'
 
-const IDENTITY_MATRIX = new Matrix4()
+const IDENTITY_TOLERANCE = 1e-6
+
+/**
+ * スキンに焼き込まれたメッシュの置き場所（boneWorld·boneInverse·bindMatrix）を返す
+ * glTF の IBM が「ボーンワールドの逆 × ノードのワールド」なら、ノードのワールドになる
+ */
+function getBakedPlacement(mesh: SkinnedMesh): Matrix4 | null {
+  const bone = mesh.skeleton?.bones[0]
+  const boneInverse = mesh.skeleton?.boneInverses[0]
+  if (!bone || !boneInverse) return null
+  bone.updateWorldMatrix(true, false)
+  return bone.matrixWorld
+    .clone()
+    .multiply(boneInverse)
+    .multiply(mesh.bindMatrix)
+}
+
+function isNearlyIdentity(matrix: Matrix4): boolean {
+  const identity = new Matrix4().elements
+  return matrix.elements.every(
+    (value, i) => Math.abs(value - identity[i]) < IDENTITY_TOLERANCE,
+  )
+}
+
+function hasBoneDescendant(object: Object3D): boolean {
+  let found = false
+  object.traverse((child) => {
+    if (child !== object && child instanceof Bone) found = true
+  })
+  return found
+}
 
 /**
  * マイグレーションオプション
@@ -79,17 +109,38 @@ export function migrateSkeletonVRM0ToVRM1(
       // 親の Group に付くこともある（Group の子のメッシュ自身は原点）。
       // three の GLTFLoader は bindMatrix=identity で読み、位置は IBM の焼き込みで
       // 表現されるが、後段で IBM をボーンワールドの逆で作り直すとその位置が消える。
-      // そこで、頂点を回したのと同じだけワールド行列を回し（M' = R·M·R⁻¹）、
-      // 親の座標系でのローカルに戻して bindMatrix にも持たせる。
+      // そこで、スキンに焼き込まれた置き場所 O（= boneWorld·boneInverse·bindMatrix）を
+      // 頂点と同じだけ回し（O' = R·O·R⁻¹）、bindMatrix に持たせる。
+      // メッシュのワールド行列ではなくスキンから求めるのは、ルートノードより上の
+      // 変換や、すでに正準空間にある統合メッシュ（O = identity）を巻き込まないため。
       // y だけずれている場合も IBM から位置が消えるので、x/z に限らず扱う
       const rotationY180 = new Matrix4().makeRotationY(Math.PI)
+      const bakedPlacements = new Map<SkinnedMesh, Matrix4>()
+      const originalWorlds = new Map<SkinnedMesh, Matrix4>()
       for (const mesh of skinnedMeshes) {
+        const placement = getBakedPlacement(mesh)
+        if (!placement || isNearlyIdentity(placement)) continue
+        bakedPlacements.set(mesh, placement)
+        // 入れ子のメッシュで親の書き換えを二重に受けないよう、書き換え前に記録する
         mesh.updateWorldMatrix(true, false)
-        if (mesh.matrixWorld.equals(IDENTITY_MATRIX)) continue
+        originalWorlds.set(mesh, mesh.matrixWorld.clone())
+      }
+      for (const [mesh, placement] of bakedPlacements) {
+        const rotatedPlacement = rotationY180
+          .clone()
+          .multiply(placement)
+          .multiply(rotationY180)
+        mesh.bindMatrix.copy(rotatedPlacement)
+        mesh.bindMatrixInverse.copy(rotatedPlacement).invert()
+
+        // ノードの置き場所も合わせて回す（描画は bindMatrix で決まり、ここは見た目に影響しない）。
+        // 子孫にボーンがあると、step 3 で記録するボーン位置が動いてしまうので触らない
+        if (hasBoneDescendant(mesh)) continue
         const rotatedWorld = rotationY180
           .clone()
-          .multiply(mesh.matrixWorld)
+          .multiply(originalWorlds.get(mesh)!)
           .multiply(rotationY180)
+        if (mesh.parent) mesh.parent.updateWorldMatrix(true, false)
         const parentWorldInverse = mesh.parent
           ? mesh.parent.matrixWorld.clone().invert()
           : new Matrix4()
@@ -98,9 +149,6 @@ export function migrateSkeletonVRM0ToVRM1(
           .decompose(mesh.position, mesh.quaternion, mesh.scale)
         mesh.updateMatrix()
         mesh.updateMatrixWorld(true)
-        // bindMatrixを新しいmesh位置に合わせて更新
-        mesh.bindMatrix.copy(mesh.matrixWorld)
-        mesh.bindMatrixInverse.copy(mesh.matrixWorld).invert()
       }
     }
 

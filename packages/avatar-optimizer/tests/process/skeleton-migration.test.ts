@@ -824,8 +824,8 @@ describe('skeleton-migration', () => {
     })
 
     it('should correctly position SkinnedMesh vertices after migration with non-zero position', () => {
-      // SkinnedMesh の最終的な頂点ワールド位置が正しいことを確認
-      // final_world = mesh.position + rotated_vertex
+      // ボーンを子に持つ非ゼロ位置の SkinnedMesh でも、スキニング後の
+      // ワールド位置が Y軸180度回転した位置になることを確認
       const rootBone = new Bone()
       rootBone.name = 'root'
       rootBone.position.set(0, 0, 0)
@@ -843,7 +843,10 @@ describe('skeleton-migration', () => {
       )
       geometry.setAttribute(
         'skinWeight',
-        new BufferAttribute(new Float32Array(12).fill(0), 4),
+        new BufferAttribute(
+          new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+          4,
+        ),
       )
       geometry.setAttribute(
         'skinIndex',
@@ -861,25 +864,26 @@ describe('skeleton-migration', () => {
       const rootNode = new Object3D()
       rootNode.add(mesh)
 
-      // マイグレーション前のワールド位置: mesh.position + vertex = (0.2, 1.7, 0.33)
-      const beforeWorldX = mesh.position.x + 0.1
-      const beforeWorldY = mesh.position.y + 0
-      const beforeWorldZ = mesh.position.z + 0.2
+      const skinnedWorldOfVertex0 = () => {
+        rootNode.updateMatrixWorld(true)
+        mesh.skeleton.update()
+        const v = new Vector3().fromBufferAttribute(
+          mesh.geometry.getAttribute('position'),
+          0,
+        )
+        mesh.applyBoneTransform(0, v)
+        return v.applyMatrix4(mesh.matrixWorld)
+      }
+      const before = skinnedWorldOfVertex0()
 
       // マイグレーション実行
       const result = migrateSkeletonVRM0ToVRM1(rootNode)
       expect(result.isOk()).toBe(true)
 
-      // マイグレーション後: mesh.position + rotated_vertex
-      const posAttr = mesh.geometry.getAttribute('position')
-      const afterWorldX = mesh.position.x + posAttr.getX(0)
-      const afterWorldY = mesh.position.y + posAttr.getY(0)
-      const afterWorldZ = mesh.position.z + posAttr.getZ(0)
-
-      // Y軸180度回転の期待値: (-0.2, 1.7, -0.33)
-      expect(afterWorldX).toBeCloseTo(-beforeWorldX, 4)
-      expect(afterWorldY).toBeCloseTo(beforeWorldY, 4)
-      expect(afterWorldZ).toBeCloseTo(-beforeWorldZ, 4)
+      const after = skinnedWorldOfVertex0()
+      expect(after.x).toBeCloseTo(-before.x, 4)
+      expect(after.y).toBeCloseTo(before.y, 4)
+      expect(after.z).toBeCloseTo(-before.z, 4)
     })
 
     /**
@@ -976,27 +980,53 @@ describe('skeleton-migration', () => {
         name: 'メッシュ自身の位置が x/z にもずれている',
         meshPosition: new Vector3(-0.065, 1.216, 0.132),
       },
-    ])('IBM に焼き込まれたノードの位置を保つ: $name', ({
-      meshPosition,
-      parentPosition,
-    }) => {
-      const { rootNode, skinnedWorldPositions } = createBakedSkinnedMesh({
-        meshPosition,
-        parentPosition,
+    ])(
+      'IBM に焼き込まれたノードの位置を保つ: $name',
+      ({ meshPosition, parentPosition }) => {
+        const { rootNode, skinnedWorldPositions } = createBakedSkinnedMesh({
+          meshPosition,
+          parentPosition,
+        })
+        const rotationY180 = new Matrix4().makeRotationY(Math.PI)
+        const expected = skinnedWorldPositions().map((v) =>
+          v.applyMatrix4(rotationY180),
+        )
+
+        const result = migrateSkeletonVRM0ToVRM1(rootNode)
+        expect(result.isOk()).toBe(true)
+
+        const actual = skinnedWorldPositions()
+        actual.forEach((v, i) => {
+          expect(v.x).toBeCloseTo(expected[i].x, 5)
+          expect(v.y).toBeCloseTo(expected[i].y, 5)
+          expect(v.z).toBeCloseTo(expected[i].z, 5)
+        })
+      },
+    )
+
+    it('ルートノードに変換があっても、正準空間のメッシュ（IBM = ボーンワールドの逆）は動かさない', () => {
+      const { rootNode, mesh, skinnedWorldPositions } = createBakedSkinnedMesh({
+        meshPosition: new Vector3(0, 0, 0),
       })
-      const rotationY180 = new Matrix4().makeRotationY(Math.PI)
-      const expected = skinnedWorldPositions().map((v) =>
-        v.applyMatrix4(rotationY180),
-      )
+      // 統合済みメッシュと同じ形: IBM はボーンワールドの逆、bindMatrix は identity
+      rootNode.position.set(1, 0, 2)
+      rootNode.rotation.set(0, Math.PI / 4, 0)
+      rootNode.updateMatrixWorld(true)
+      mesh.skeleton.calculateInverses()
+      const before = skinnedWorldPositions()
 
       const result = migrateSkeletonVRM0ToVRM1(rootNode)
       expect(result.isOk()).toBe(true)
 
+      expect(mesh.bindMatrix.equals(new Matrix4())).toBe(true)
+      // 正準空間ではスキニング後の位置は頂点そのものなので、頂点の回転だけが効く
+      const rotationY180 = new Matrix4().makeRotationY(Math.PI)
       const actual = skinnedWorldPositions()
       actual.forEach((v, i) => {
-        expect(v.x).toBeCloseTo(expected[i].x, 5)
-        expect(v.y).toBeCloseTo(expected[i].y, 5)
-        expect(v.z).toBeCloseTo(expected[i].z, 5)
+        const expected = before[i].clone().applyMatrix4(rotationY180)
+        expect(v.x).toBeCloseTo(expected.x, 5)
+        expect(v.y).toBeCloseTo(expected.y, 5)
+        expect(v.z).toBeCloseTo(expected.z, 5)
       })
     })
   })
