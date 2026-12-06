@@ -177,38 +177,41 @@ export function generateAtlasImagesFromPatterns(
   const dilationPlans = new Map<string, DilationPlan>()
 
   return safeTry(async function* () {
-    if (patternMappings.length !== patternPlacements.length) {
-      return err({
-        type: 'INVALID_OPERATION' as const,
-        message: 'Pattern mappings and placements length mismatch',
-      })
+    // 例外で抜けても島のジオメトリを破棄する
+    try {
+      if (patternMappings.length !== patternPlacements.length) {
+        return err({
+          type: 'INVALID_OPERATION' as const,
+          message: 'Pattern mappings and placements length mismatch',
+        })
+      }
+
+      const atlasMap: Partial<AtlasImageMap> = {}
+
+      for (const slot of MTOON_TEXTURE_SLOTS) {
+        const layers = buildLayersForSlot(
+          materials,
+          patternMappings,
+          patternPlacements,
+          slot,
+          patternIslands,
+        )
+
+        const resolution = getSlotResolution(slot, options)
+        const atlas = yield* await composeImagesToAtlas(layers, {
+          width: resolution,
+          height: resolution,
+          colorSpace: MTOON_TEXTURE_SLOT_COLOR_SPACES[slot],
+          renderer: options?.renderer,
+          dilationPlans,
+        })
+
+        atlasMap[slot] = atlas
+      }
+
+      return ok(atlasMap as AtlasImageMap)
+    } finally {
+      disposeIslands()
     }
-
-    const atlasMap: Partial<AtlasImageMap> = {}
-
-    for (const slot of MTOON_TEXTURE_SLOTS) {
-      const layers = buildLayersForSlot(
-        materials,
-        patternMappings,
-        patternPlacements,
-        slot,
-        patternIslands,
-      )
-
-      const resolution = getSlotResolution(slot, options)
-      const atlas = yield* await composeImagesToAtlas(layers, {
-        width: resolution,
-        height: resolution,
-        colorSpace: MTOON_TEXTURE_SLOT_COLOR_SPACES[slot],
-        renderer: options?.renderer,
-        dilationPlans,
-      })
-
-      atlasMap[slot] = atlas
-    }
-
-    return ok(atlasMap as AtlasImageMap)
   })
-    .andTee(disposeIslands)
-    .orTee(disposeIslands)
 }

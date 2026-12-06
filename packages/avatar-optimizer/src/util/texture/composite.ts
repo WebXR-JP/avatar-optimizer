@@ -575,11 +575,13 @@ function planIslandDilation(
   const region = new Int32Array(width * height).fill(-1)
   layers.forEach((layer, layerIndex) => {
     if (!layer.islands) return
+    // 画素の中心がスロットに入る範囲（両端とも round にして、隣のスロットと
+    // 境目の列が重ならないようにする）
     const { offset, scale } = layer.uvTransform
-    const x0 = Math.max(0, Math.floor(offset.x * width))
-    const x1 = Math.min(width, Math.ceil((offset.x + scale.x) * width))
-    const y0 = Math.max(0, Math.floor(offset.y * height))
-    const y1 = Math.min(height, Math.ceil((offset.y + scale.y) * height))
+    const x0 = Math.max(0, Math.round(offset.x * width))
+    const x1 = Math.min(width, Math.round((offset.x + scale.x) * width))
+    const y0 = Math.max(0, Math.round(offset.y * height))
+    const y1 = Math.min(height, Math.round((offset.y + scale.y) * height))
     for (let y = y0; y < y1; y++) {
       region.fill(layerIndex, y * width + x0, y * width + x1)
     }

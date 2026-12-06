@@ -127,16 +127,27 @@ export function planDilation(
 
   // 1 回目は全画素を候補にし、2 回目からは前の回に埋めた画素の隣だけを見る
   // （埋まる可能性があるのはそこだけなので、毎回全体を走査しなくてよい）
-  let candidates: number[] = []
+  // 候補は数百万になりうる（2048px のアトラス）ので型付き配列で持つ
+  let candidateCount = 0
   for (let index = 0; index < width * height; index++) {
-    if (!covered[index] && region[index] >= 0) candidates.push(index)
+    if (!covered[index] && region[index] >= 0) candidateCount++
+  }
+  let candidates: ArrayLike<number> = new Int32Array(candidateCount)
+  {
+    let k = 0
+    for (let index = 0; index < width * height; index++) {
+      if (!covered[index] && region[index] >= 0) {
+        ;(candidates as Int32Array)[k++] = index
+      }
+    }
   }
   const stamp = new Int32Array(width * height).fill(-1)
 
   for (let iteration = 0; iteration < iterations; iteration++) {
     const filledThisRound: number[] = []
 
-    for (const index of candidates) {
+    for (let c = 0; c < candidates.length; c++) {
+      const index = candidates[c]
       if (covered[index]) continue
       const r = region[index]
       const x = index % width
@@ -191,7 +202,7 @@ export function planDilation(
       }
     }
     // 走査順（行順）をそろえ、結果が候補の集め方によらないようにする
-    candidates = next.sort((a, b) => a - b)
+    candidates = Int32Array.from(next).sort()
   }
 
   return {
