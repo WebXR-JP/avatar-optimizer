@@ -1,0 +1,117 @@
+import {
+  BufferAttribute,
+  BufferGeometry,
+  DataTexture,
+  Mesh,
+  RGBAFormat,
+  UnsignedByteType,
+  Vector2,
+} from 'three'
+import { describe, expect, it } from 'vitest'
+import { composeImagesToAtlas } from '../../src/util/texture/composite'
+import type { DilationPlan } from '../../src/util/texture/islands'
+import { buildUVIslandGeometry } from '../../src/util/texture/islands'
+
+/**
+ * UV の島だけを描いて外側を埋める合成の確認
+ *
+ * テクスチャ（64px）は左下 1/4（u < 0.5, v < 0.5）だけが赤で、残りは黒。
+ * メッシュの UV も左下 1/4 だけを使う。32px のアトラスへ縮小して、
+ * 島のすぐ外が黒くならない（縁の赤で埋まる）こと、8px より先は触らないこと、
+ * 上下の向きが合っていることを確かめる
+ */
+const TEXTURE_SIZE = 64
+const ATLAS_SIZE = 32
+
+function createTexture(): DataTexture {
+  const data = new Uint8Array(TEXTURE_SIZE * TEXTURE_SIZE * 4)
+  for (let y = 0; y < TEXTURE_SIZE; y++) {
+    for (let x = 0; x < TEXTURE_SIZE; x++) {
+      const i = (y * TEXTURE_SIZE + x) * 4
+      const inIsland = x < TEXTURE_SIZE / 2 && y < TEXTURE_SIZE / 2
+      data.set(inIsland ? [255, 0, 0, 255] : [0, 0, 0, 255], i)
+    }
+  }
+  const texture = new DataTexture(
+    data,
+    TEXTURE_SIZE,
+    TEXTURE_SIZE,
+    RGBAFormat,
+    UnsignedByteType,
+  )
+  texture.needsUpdate = true
+  return texture
+}
+
+function createIslandMesh(): Mesh {
+  const geometry = new BufferGeometry()
+  geometry.setAttribute(
+    'position',
+    new BufferAttribute(new Float32Array(4 * 3), 3),
+  )
+  geometry.setAttribute(
+    'uv',
+    new BufferAttribute(new Float32Array([0, 0, 0.5, 0, 0, 0.5, 0.5, 0.5]), 2),
+  )
+  geometry.setIndex([0, 1, 2, 1, 3, 2])
+  return new Mesh(geometry)
+}
+
+async function compose(
+  withIslands: boolean,
+  dilationPlans?: Map<string, DilationPlan>,
+): Promise<Uint8Array> {
+  const islands = withIslands
+    ? (buildUVIslandGeometry([createIslandMesh()]) ?? undefined)
+    : undefined
+  const result = await composeImagesToAtlas(
+    [
+      {
+        image: createTexture(),
+        uvTransform: { offset: new Vector2(0, 0), scale: new Vector2(1, 1) },
+        islands,
+      },
+    ],
+    { width: ATLAS_SIZE, height: ATLAS_SIZE, dilationPlans },
+  )
+  islands?.dispose()
+  if (result.isErr()) throw new Error(result.error.message)
+  return (result.value.image as { data: Uint8Array }).data
+}
+
+/** (x, y) の赤の値（行 0 = v=0） */
+function red(pixels: Uint8Array, x: number, y: number): number {
+  return pixels[(y * ATLAS_SIZE + x) * 4]
+}
+
+describe('UV の島だけを描いて外側を埋める合成', () => {
+  it('島の内側は元の色のまま', async () => {
+    const pixels = await compose(true)
+    expect(red(pixels, 4, 4)).toBeGreaterThan(200)
+  })
+
+  it('島のすぐ外を縁の色で埋める（島を使わないと黒）', async () => {
+    const plain = await compose(false)
+    const dilated = await compose(true)
+    // 島の右の縁の 1 つ外（x = 16）と上の縁の 1 つ外（y = 16）
+    expect(red(plain, 16, 4)).toBeLessThan(50)
+    expect(red(dilated, 16, 4)).toBeGreaterThan(200)
+    expect(red(plain, 4, 16)).toBeLessThan(50)
+    expect(red(dilated, 4, 16)).toBeGreaterThan(200)
+  })
+
+  it('8px より先は触らず、上下の向きも合っている', async () => {
+    const pixels = await compose(true)
+    // 島は v < 0.5（行 0〜15）。行 22 は 7px 外、行 28 は 13px 外
+    expect(red(pixels, 4, 22)).toBeGreaterThan(200)
+    expect(red(pixels, 4, 28)).toBeLessThan(50)
+  })
+
+  it('同じ計画の置き場を渡すと 2 回目は計画を使い回し、同じ結果になる', async () => {
+    const dilationPlans = new Map<string, DilationPlan>()
+    const first = await compose(true, dilationPlans)
+    expect(dilationPlans.size).toBe(1)
+    const second = await compose(true, dilationPlans)
+    expect(Array.from(second)).toEqual(Array.from(first))
+  })
+})
