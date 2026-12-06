@@ -52,6 +52,15 @@ export function applyPlacementsToGeometries(
         uvAttr.normalized,
       )
       obj.geometry.setAttribute('uv', newUvAttr)
+    } else {
+      // テクスチャを持たない（色だけの）マテリアルのメッシュは、UV なしで書き出されることがある。
+      // アトラス化した後は全マテリアルがアトラスを参照するので、UV を足して自分のスロットを指させる。
+      // スロットの端だと隣のスロットへ滲むので、中央（0.5, 0.5）を指す
+      const positionCount = obj.geometry.getAttribute('position')?.count ?? 0
+      obj.geometry.setAttribute(
+        'uv',
+        new BufferAttribute(new Float32Array(positionCount * 2).fill(0.5), 2),
+      )
     }
 
     targets.set(obj.geometry, placement)
