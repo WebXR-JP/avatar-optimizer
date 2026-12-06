@@ -49,6 +49,37 @@ describe('set-uv', () => {
       expect(newUvs.getY(3)).toBeCloseTo(0.75)
     })
 
+    it('UV を持たないメッシュには、スロットの中央を指す UV を足す', () => {
+      // テクスチャを持たない（色だけの）マテリアルのメッシュは UV なしで書き出されることがある
+      const geometry = new BufferGeometry()
+      geometry.setAttribute(
+        'position',
+        new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3),
+      )
+
+      const material = new MToonMaterial()
+      const mesh = new Mesh(geometry, material)
+      const root = new Object3D()
+      root.add(mesh)
+
+      const placementMap = new Map<MToonMaterial, OffsetScale>()
+      placementMap.set(material, {
+        offset: new Vector2(0.25, 0.5),
+        scale: new Vector2(0.25, 0.5),
+      })
+
+      const result = applyPlacementsToGeometries(root, placementMap)
+
+      expect(result.isOk()).toBe(true)
+      const newUvs = mesh.geometry.getAttribute('uv')
+      expect(newUvs.count).toBe(3)
+      for (let i = 0; i < newUvs.count; i++) {
+        // 0.5 * scale + offset
+        expect(newUvs.getX(i)).toBeCloseTo(0.375)
+        expect(newUvs.getY(i)).toBeCloseTo(0.75)
+      }
+    })
+
     it('should ignore meshes with non-MToon materials', () => {
       const geometry = new BufferGeometry()
       const uvs = new Float32Array([0, 0])
