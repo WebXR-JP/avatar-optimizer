@@ -5,6 +5,7 @@ import {
   BufferAttribute,
   BufferGeometry,
   DataTexture,
+  DoubleSide,
   Group,
   Material,
   Mesh,
@@ -21,6 +22,7 @@ import {
   collectActiveSceneResources,
   collectOriginalResources,
   disposeReplacedResources,
+  updateVRMFirstPersonAnnotations,
 } from '../../src/util/cleanup-references'
 import { combineMToonMaterials } from '../../src/util/material/combine'
 import type { MaterialInfo } from '../../src/util/material/types'
@@ -573,5 +575,67 @@ describe('cleanup-references', () => {
 
     const active = collectActiveSceneResources(vrm)
     expect(active.images.has(fakeThumbnail)).toBe(true)
+  })
+})
+
+describe('updateVRMFirstPersonAnnotations', () => {
+  it('両面表示で分かれたグループごとに、元メッシュの注釈の種類を引き継ぐ', () => {
+    const geometry = () => {
+      const geo = new BufferGeometry()
+      geo.setAttribute(
+        'position',
+        new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3),
+      )
+      return geo
+    }
+    const frontMat = new MToonMaterial({ name: 'front' })
+    const doubleMat = new MToonMaterial({ name: 'double' })
+    doubleMat.side = DoubleSide
+    const frontMesh = new Mesh(geometry(), frontMat)
+    const doubleMesh = new Mesh(geometry(), doubleMat)
+
+    const infos: MaterialInfo[] = [
+      {
+        material: frontMat,
+        meshes: [frontMesh],
+        hasOutline: false,
+        outlineWidthMode: 'none',
+        renderMode: 'opaque',
+      },
+      {
+        material: doubleMat,
+        meshes: [doubleMesh],
+        hasOutline: false,
+        outlineWidthMode: 'none',
+        renderMode: 'opaque',
+      },
+    ]
+    const { groups } = combineMToonMaterials(infos)._unsafeUnwrap()
+
+    const vrm = {
+      firstPerson: {
+        meshAnnotations: [
+          { meshes: [frontMesh], type: 'firstPersonOnly' },
+          { meshes: [doubleMesh], type: 'thirdPersonOnly' },
+        ],
+      },
+    } as unknown as VRM
+
+    updateVRMFirstPersonAnnotations(
+      vrm,
+      new Set([frontMesh, doubleMesh]),
+      infos,
+      groups,
+    )
+
+    const annotations = vrm.firstPerson!.meshAnnotations as unknown as Array<{
+      meshes: Mesh[]
+      type: string
+    }>
+    const typeOf = (key: 'opaque' | 'opaque_doubleSided') =>
+      annotations.find((a) => a.meshes.includes(groups.get(key)!.mesh!))?.type
+    expect(annotations).toHaveLength(2)
+    expect(typeOf('opaque')).toBe('firstPersonOnly')
+    expect(typeOf('opaque_doubleSided')).toBe('thirdPersonOnly')
   })
 })

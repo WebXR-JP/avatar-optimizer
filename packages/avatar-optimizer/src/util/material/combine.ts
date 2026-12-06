@@ -9,6 +9,8 @@
  * - alphaTest: MASKモード（alphaTest > 0）
  * - transparentZWrite: 半透明・深度書き込みあり（transparent === true && depthWrite === true）
  * - transparent: 半透明・深度書き込みなし（transparent === true && depthWrite === false）
+ *
+ * 各レンダーモードはさらに両面表示（side === DoubleSide）かどうかで分ける。
  */
 
 import type {
@@ -24,7 +26,7 @@ import {
   type MToonAtlasMaterialLike,
 } from '@webxr-jp/mtoon-atlas'
 import { err, ok, Result, safeTry } from 'neverthrow'
-import { BufferGeometry, Mesh, SkinnedMesh } from 'three'
+import { BufferGeometry, DoubleSide, Mesh, SkinnedMesh } from 'three'
 import type { MToonLikeMaterial, OptimizationError } from '../../types'
 import { mergeGeometriesWithSlotAttribute } from '../mesh/merge-mesh'
 import {
@@ -32,13 +34,19 @@ import {
   type PackedMaterialParameters,
   packMaterialParameters,
 } from '../texture'
-import { getRenderMode, getRenderOrderForMode } from './index'
+import {
+  getMeshGroupKey,
+  getRenderMode,
+  getRenderOrderForMode,
+  isDoubleSidedMaterial,
+} from './index'
 import type {
   CombinedMeshResult,
   CombineMaterialOptions,
   MaterialInfo,
   MaterialSlotInfo,
   MeshGroup,
+  MeshGroupKey,
   OutlineWidthMode,
   RenderMode,
 } from './types'
@@ -108,19 +116,22 @@ export function combineMToonMaterials(
 }
 
 /**
- * MaterialInfoをレンダーモードでグループ化
+ * MaterialInfoをレンダーモード × 両面表示でグループ化
  */
-function groupMaterialInfoByRenderMode(
+function groupMaterialInfoByGroupKey(
   materialInfos: MaterialInfo[],
-): Map<RenderMode, MaterialInfo[]> {
-  const groups = new Map<RenderMode, MaterialInfo[]>()
+): Map<MeshGroupKey, MaterialInfo[]> {
+  const groups = new Map<MeshGroupKey, MaterialInfo[]>()
 
   for (const info of materialInfos) {
-    const mode = info.renderMode
-    if (!groups.has(mode)) {
-      groups.set(mode, [])
+    const key = getMeshGroupKey(
+      info.renderMode,
+      isDoubleSidedMaterial(info.material),
+    )
+    if (!groups.has(key)) {
+      groups.set(key, [])
     }
-    groups.get(mode)!.push(info)
+    groups.get(key)!.push(info)
   }
 
   return groups
@@ -159,6 +170,7 @@ function processSingleGroup(
   opts: Required<CombineMaterialOptions>,
   excludedMeshes: Set<Mesh> | undefined,
   renderMode: RenderMode,
+  doubleSided: boolean,
 ): Result<SingleGroupResult, OptimizationError> {
   return safeTry(function* () {
     const materials = materialInfos.map((info) => info.material)
@@ -212,6 +224,9 @@ function processSingleGroup(
       renderMode,
       opts.materialType,
     )
+    // アウトラインはこの後 clone して isOutline で BackSide に切り替わる
+    if (doubleSided) atlasMaterial.side = DoubleSide
+    const groupKey = getMeshGroupKey(renderMode, doubleSided)
 
     // マージ対象がない場合はマテリアルのみ返す（excludedMeshes専用グループ）
     if (meshesForMerge.length === 0) {
@@ -239,7 +254,7 @@ function processSingleGroup(
       mergedGeometry,
       atlasMaterial,
       meshesForMerge,
-      `CombinedMToonMesh_${renderMode}`,
+      `CombinedMToonMesh_${groupKey}`,
     )
     // 半透明の描画順は再読み込み時にローダーが付ける値と揃える
     combinedMesh.renderOrder = getRenderOrderForMode(renderMode)
@@ -273,7 +288,7 @@ function processSingleGroup(
         outlineGeometry,
         outlineMaterial,
         outlineMeshes,
-        `CombinedMToonMesh_${renderMode}_Outline`,
+        `CombinedMToonMesh_${groupKey}_Outline`,
       )
       outlineMesh = outlineResult.mesh
       outlineMesh.renderOrder = combinedMesh.renderOrder - 1
@@ -357,11 +372,11 @@ function combineMToonMaterialsInternal(
   return safeTry(function* () {
     const opts = { ...DEFAULT_OPTIONS, ...options }
 
-    // レンダーモードでグループ化
-    const groupedInfos = groupMaterialInfoByRenderMode(materialInfos)
+    // レンダーモード × 両面表示でグループ化
+    const groupedInfos = groupMaterialInfoByGroupKey(materialInfos)
 
     // 各グループを処理
-    const groups = new Map<RenderMode, MeshGroup>()
+    const groups = new Map<MeshGroupKey, MeshGroup>()
     const materialSlotIndex = new Map<MToonLikeMaterial, MaterialSlotInfo>()
 
     let totalMeshCount = 0
@@ -377,30 +392,39 @@ function combineMToonMaterialsInternal(
     ]
 
     for (const renderMode of renderModeOrder) {
-      const infos = groupedInfos.get(renderMode)
-      if (!infos || infos.length === 0) continue
+      for (const doubleSided of [false, true]) {
+        const groupKey = getMeshGroupKey(renderMode, doubleSided)
+        const infos = groupedInfos.get(groupKey)
+        if (!infos || infos.length === 0) continue
 
-      const result = yield* processSingleGroup(
-        infos,
-        opts,
-        excludedMeshes,
-        renderMode,
-      )
+        const result = yield* processSingleGroup(
+          infos,
+          opts,
+          excludedMeshes,
+          renderMode,
+          doubleSided,
+        )
 
-      groups.set(renderMode, {
-        mesh: result.mesh,
-        material: result.material,
-        outlineMesh: result.outlineMesh,
-        outlineMaterial: result.outlineMaterial,
-      })
+        groups.set(groupKey, {
+          mesh: result.mesh,
+          material: result.material,
+          outlineMesh: result.outlineMesh,
+          outlineMaterial: result.outlineMaterial,
+        })
 
-      // マテリアルスロット情報を統合
-      for (const [mat, slotIndex] of result.materialSlotIndex) {
-        materialSlotIndex.set(mat, { renderMode, slotIndex })
+        // マテリアルスロット情報を統合
+        for (const [mat, slotIndex] of result.materialSlotIndex) {
+          materialSlotIndex.set(mat, {
+            renderMode,
+            doubleSided,
+            groupKey,
+            slotIndex,
+          })
+        }
+
+        totalMeshCount += result.meshCount
+        totalMaterialCount += result.materialCount
       }
-
-      totalMeshCount += result.meshCount
-      totalMaterialCount += result.materialCount
     }
 
     if (groups.size === 0) {

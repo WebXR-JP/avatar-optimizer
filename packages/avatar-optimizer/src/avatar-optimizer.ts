@@ -215,8 +215,8 @@ export function optimizeModel(
         const slotInfo = combineResult.materialSlotIndex.get(originalMaterial)
         if (!slotInfo) continue
 
-        // 対応するレンダーモードのグループを取得
-        const group = combineResult.groups.get(slotInfo.renderMode)
+        // 対応するグループ（レンダーモード × 両面表示）を取得
+        const group = combineResult.groups.get(slotInfo.groupKey)
         if (!group) continue
 
         // ジオメトリにスロット属性を追加
@@ -228,7 +228,7 @@ export function optimizeModel(
           new BufferAttribute(slotArray, 1),
         )
 
-        // MToonAtlasMaterialを適用（同じレンダーモードのマテリアルを共有）
+        // MToonAtlasMaterialを適用（同じグループのマテリアルを共有）
         mesh.material = group.material
         // 描画順も統合メッシュと同じ規則にする（再読み込み時のローダーと一致）
         mesh.renderOrder = getRenderOrderForMode(slotInfo.renderMode)
