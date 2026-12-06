@@ -881,6 +881,124 @@ describe('skeleton-migration', () => {
       expect(afterWorldY).toBeCloseTo(beforeWorldY, 4)
       expect(afterWorldZ).toBeCloseTo(-beforeWorldZ, 4)
     })
+
+    /**
+     * GLTFLoader と同じ形（bindMatrix = identity、ノードの位置を IBM に焼き込む）で
+     * 位置付きノードの下に SkinnedMesh を作り、スキニング後のワールド座標を返す関数を添える
+     */
+    function createBakedSkinnedMesh(options: {
+      meshPosition: Vector3
+      parentPosition?: Vector3
+    }): {
+      rootNode: Object3D
+      mesh: SkinnedMesh
+      skinnedWorldPositions: () => Vector3[]
+    } {
+      const rootNode = new Object3D()
+      const hips = new Bone()
+      hips.name = 'hips'
+      hips.position.set(0, 0.4, 0)
+      const head = new Bone()
+      head.name = 'head'
+      head.position.set(0, 0.3, 0.05)
+      hips.add(head)
+      rootNode.add(hips)
+
+      const geometry = new BufferGeometry()
+      geometry.setAttribute(
+        'position',
+        new BufferAttribute(
+          new Float32Array([0.1, 0, 0.2, -0.1, 0.05, 0, 0, 0.1, -0.15]),
+          3,
+        ),
+      )
+      geometry.setAttribute(
+        'skinWeight',
+        new BufferAttribute(
+          new Float32Array([1, 0, 0, 0, 0.5, 0.5, 0, 0, 0, 1, 0, 0]),
+          4,
+        ),
+      )
+      geometry.setAttribute(
+        'skinIndex',
+        new BufferAttribute(
+          new Float32Array([0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0]),
+          4,
+        ),
+      )
+      const mesh = new SkinnedMesh(geometry)
+      mesh.position.copy(options.meshPosition)
+
+      if (options.parentPosition) {
+        // 複数マテリアルのメッシュ: 位置は親の Group に付き、子のメッシュ自身は原点
+        const group = new Object3D()
+        group.position.copy(options.parentPosition)
+        group.add(mesh)
+        rootNode.add(group)
+      } else {
+        rootNode.add(mesh)
+      }
+      rootNode.updateMatrixWorld(true)
+
+      const bones = [hips, head]
+      const boneInverses = bones.map((bone) =>
+        bone.matrixWorld.clone().invert().multiply(mesh.matrixWorld),
+      )
+      mesh.bind(new Skeleton(bones, boneInverses), new Matrix4())
+
+      const skinnedWorldPositions = () => {
+        rootNode.updateMatrixWorld(true)
+        mesh.skeleton.update()
+        const pos = mesh.geometry.getAttribute('position')
+        const out: Vector3[] = []
+        for (let i = 0; i < pos.count; i++) {
+          const v = new Vector3().fromBufferAttribute(pos, i)
+          mesh.applyBoneTransform(i, v)
+          out.push(v.applyMatrix4(mesh.matrixWorld))
+        }
+        return out
+      }
+
+      return { rootNode, mesh, skinnedWorldPositions }
+    }
+
+    it.each([
+      {
+        name: '位置が親の Group に付いている（複数マテリアルのメッシュ）',
+        meshPosition: new Vector3(0, 0, 0),
+        parentPosition: new Vector3(-0.047, 0.627, -0.13),
+      },
+      {
+        name: 'メッシュ自身の位置が y だけずれている',
+        meshPosition: new Vector3(0, 0.6, 0),
+      },
+      {
+        name: 'メッシュ自身の位置が x/z にもずれている',
+        meshPosition: new Vector3(-0.065, 1.216, 0.132),
+      },
+    ])('IBM に焼き込まれたノードの位置を保つ: $name', ({
+      meshPosition,
+      parentPosition,
+    }) => {
+      const { rootNode, skinnedWorldPositions } = createBakedSkinnedMesh({
+        meshPosition,
+        parentPosition,
+      })
+      const rotationY180 = new Matrix4().makeRotationY(Math.PI)
+      const expected = skinnedWorldPositions().map((v) =>
+        v.applyMatrix4(rotationY180),
+      )
+
+      const result = migrateSkeletonVRM0ToVRM1(rootNode)
+      expect(result.isOk()).toBe(true)
+
+      const actual = skinnedWorldPositions()
+      actual.forEach((v, i) => {
+        expect(v.x).toBeCloseTo(expected[i].x, 5)
+        expect(v.y).toBeCloseTo(expected[i].y, 5)
+        expect(v.z).toBeCloseTo(expected[i].z, 5)
+      })
+    })
   })
 
   describe('non-bone children compensation', () => {

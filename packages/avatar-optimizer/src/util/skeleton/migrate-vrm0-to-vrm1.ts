@@ -14,6 +14,8 @@ import {
 import { OptimizationError } from '../../types'
 import { editBufferAttribute } from '../mesh/buffer-attribute'
 
+const IDENTITY_MATRIX = new Matrix4()
+
 /**
  * マイグレーションオプション
  */
@@ -70,19 +72,35 @@ export function migrateSkeletonVRM0ToVRM1(
     if (!options.skipVertexRotation) {
       rotateAllVertexBuffers(skinnedMeshes)
 
-      // 2b. SkinnedMeshのpositionもY軸180度回転
-      // UniVRM等で書き出されたVRM0では、剣や装飾品が非ゼロpositionのSkinnedMeshとして
-      // エクスポートされることがある。頂点だけ回転してpositionを回転しないと位置がずれる。
+      // 2b. SkinnedMeshのワールド上の置き場所もY軸180度回転
+      // UniVRM等で書き出されたVRM0では、剣や装飾品・本体が「非ゼロ位置のノード +
+      // その位置を焼き込んだ IBM」としてエクスポートされることがある。
+      // 位置はメッシュ自身に付くこともあれば、複数マテリアルのメッシュでは
+      // 親の Group に付くこともある（Group の子のメッシュ自身は原点）。
+      // three の GLTFLoader は bindMatrix=identity で読み、位置は IBM の焼き込みで
+      // 表現されるが、後段で IBM をボーンワールドの逆で作り直すとその位置が消える。
+      // そこで、頂点を回したのと同じだけワールド行列を回し（M' = R·M·R⁻¹）、
+      // 親の座標系でのローカルに戻して bindMatrix にも持たせる。
+      // y だけずれている場合も IBM から位置が消えるので、x/z に限らず扱う
+      const rotationY180 = new Matrix4().makeRotationY(Math.PI)
       for (const mesh of skinnedMeshes) {
-        if (mesh.position.x !== 0 || mesh.position.z !== 0) {
-          mesh.position.x = -mesh.position.x
-          mesh.position.z = -mesh.position.z
-          mesh.updateMatrix()
-          mesh.updateMatrixWorld(true)
-          // bindMatrixを新しいmesh位置に合わせて更新
-          mesh.bindMatrix.copy(mesh.matrixWorld)
-          mesh.bindMatrixInverse.copy(mesh.matrixWorld).invert()
-        }
+        mesh.updateWorldMatrix(true, false)
+        if (mesh.matrixWorld.equals(IDENTITY_MATRIX)) continue
+        const rotatedWorld = rotationY180
+          .clone()
+          .multiply(mesh.matrixWorld)
+          .multiply(rotationY180)
+        const parentWorldInverse = mesh.parent
+          ? mesh.parent.matrixWorld.clone().invert()
+          : new Matrix4()
+        parentWorldInverse
+          .multiply(rotatedWorld)
+          .decompose(mesh.position, mesh.quaternion, mesh.scale)
+        mesh.updateMatrix()
+        mesh.updateMatrixWorld(true)
+        // bindMatrixを新しいmesh位置に合わせて更新
+        mesh.bindMatrix.copy(mesh.matrixWorld)
+        mesh.bindMatrixInverse.copy(mesh.matrixWorld).invert()
       }
     }
 
