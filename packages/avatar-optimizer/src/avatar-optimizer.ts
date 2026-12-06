@@ -120,6 +120,7 @@ export function optimizeModel(
         patternMappings,
         packLayouts.packed,
         options.atlas,
+        materialMeshMap,
       )
 
       // アトラス画像をマテリアルにそれぞれアサインする

@@ -38,6 +38,7 @@ import {
 } from 'three'
 import type { WebGPURenderer } from 'three/webgpu'
 import type { AtlasRenderer, OptimizationError } from '../../types'
+import { applyDilation, type DilationPlan, planDilation } from './islands'
 import { ImageMatrixPair } from './types'
 
 /** 合成時のオプション */
@@ -48,6 +49,13 @@ export interface ComposeImageOptions {
   colorSpace?: ColorSpace
   /** 合成に使うレンダラー。省略時は共有のオフスクリーン WebGLRenderer */
   renderer?: AtlasRenderer
+  /**
+   * 島の外側を埋める計画の置き場（キーは解像度）
+   *
+   * 同じ配置・同じ島でスロットの種類ごとに何度も合成するとき、同じ Map を渡すと
+   * 島の範囲の描画と計画づくりを 1 回で済ませられる
+   */
+  dilationPlans?: Map<string, DilationPlan>
 }
 
 /** アトラス合成処理で共有するオフスクリーン WebGLRenderer */
@@ -170,6 +178,23 @@ function composeWithWebGL(
     const pixels = new Uint8Array(width * height * 4)
     renderer.readRenderTargetPixels(renderTarget, 0, 0, width, height, pixels)
 
+    // 5. UV の島だけ描いたレイヤーは、島の外側を縁の色で埋める
+    if (hasIslandLayers(layers)) {
+      const planKey = `${width}x${height}`
+      let plan = options.dilationPlans?.get(planKey)
+      if (!plan) {
+        const maskScene = createIslandMaskScene(layers)
+        renderer.clear()
+        renderer.render(maskScene, camera)
+        disposeIslandMaskScene(maskScene)
+        const mask = new Uint8Array(width * height * 4)
+        renderer.readRenderTargetPixels(renderTarget, 0, 0, width, height, mask)
+        plan = planIslandDilation(mask, layers, width, height)
+        options.dilationPlans?.set(planKey, plan)
+      }
+      applyDilation(pixels, plan)
+    }
+
     return ok(createAtlasTexture(pixels, width, height, colorSpace))
   } catch (error) {
     return err({
@@ -242,9 +267,38 @@ function composeWithWebGPU(
         const isWebGPUBackend =
           (renderer.backend as { isWebGPUBackend?: boolean })
             .isWebGPUBackend === true
-        const pixels = isWebGPUBackend
-          ? flipRows(raw, width, height)
-          : new Uint8Array(raw.buffer, raw.byteOffset, width * height * 4)
+        const toWebGLRowOrder = (data: Uint8Array) =>
+          isWebGPUBackend
+            ? flipRows(data, width, height)
+            : new Uint8Array(data.buffer, data.byteOffset, width * height * 4)
+        const pixels = toWebGLRowOrder(raw)
+
+        // UV の島だけ描いたレイヤーは、島の外側を縁の色で埋める
+        if (hasIslandLayers(uploadable)) {
+          const planKey = `${width}x${height}`
+          let plan = options.dilationPlans?.get(planKey)
+          if (!plan) {
+            const maskScene = createIslandMaskScene(uploadable)
+            renderer.clear()
+            renderer.render(maskScene, camera)
+            disposeIslandMaskScene(maskScene)
+            const rawMask = (await renderer.readRenderTargetPixelsAsync(
+              renderTarget,
+              0,
+              0,
+              width,
+              height,
+            )) as Uint8Array
+            plan = planIslandDilation(
+              toWebGLRowOrder(rawMask),
+              uploadable,
+              width,
+              height,
+            )
+            options.dilationPlans?.set(planKey, plan)
+          }
+          applyDilation(pixels, plan)
+        }
 
         return createAtlasTexture(pixels, width, height, colorSpace)
       } finally {
@@ -457,7 +511,8 @@ function createLayerMesh(
     blending: NoBlending,
   })
 
-  const mesh = new Mesh(geometry, material)
+  // UV の島が分かっていれば、全面ではなく島の部分だけを描く
+  const mesh = new Mesh(layer.islands ?? geometry, material)
 
   // ワールド座標での位置・スケール・回転を設定
   mesh.position.x = uvTransform.offset.x + uvTransform.scale.x * 0.5
@@ -469,4 +524,71 @@ function createLayerMesh(
   mesh.scale.z = 1
 
   return mesh
+}
+
+/** 島の外側へ縁の色を広げる画素数。KTX2 の 4×4 ブロックとバイリニア補間に足りる幅 */
+const ISLAND_DILATION_PIXELS = 8
+
+function hasIslandLayers(layers: ImageMatrixPair[]): boolean {
+  return layers.some((layer) => layer.islands)
+}
+
+/** 島の範囲を白で描くシーン（島を持つレイヤーだけ） */
+function createIslandMaskScene(layers: ImageMatrixPair[]): Scene {
+  const scene = new Scene()
+  scene.background = new Color(0, 0, 0)
+  for (const layer of layers) {
+    if (!layer.islands) continue
+    const material = new MeshBasicMaterial({
+      color: 0xffffff,
+      side: DoubleSide,
+      blending: NoBlending,
+    })
+    const mesh = new Mesh(layer.islands, material)
+    const { offset, scale } = layer.uvTransform
+    mesh.position.set(offset.x + scale.x * 0.5, offset.y + scale.y * 0.5, 0)
+    mesh.scale.set(scale.x, scale.y, 1)
+    scene.add(mesh)
+  }
+  return scene
+}
+
+function disposeIslandMaskScene(scene: Scene): void {
+  scene.traverse((obj) => {
+    if (obj instanceof Mesh && obj.material instanceof MeshBasicMaterial) {
+      obj.material.dispose()
+    }
+  })
+}
+
+/**
+ * 島を持つレイヤーのスロット内で、島の外側の画素を縁の色で埋める計画を作る
+ *
+ * @param mask - 島の範囲を白で描いた結果（行 0 = v=0）
+ */
+function planIslandDilation(
+  mask: Uint8Array,
+  layers: ImageMatrixPair[],
+  width: number,
+  height: number,
+): DilationPlan {
+  const region = new Int32Array(width * height).fill(-1)
+  layers.forEach((layer, layerIndex) => {
+    if (!layer.islands) return
+    const { offset, scale } = layer.uvTransform
+    const x0 = Math.max(0, Math.floor(offset.x * width))
+    const x1 = Math.min(width, Math.ceil((offset.x + scale.x) * width))
+    const y0 = Math.max(0, Math.floor(offset.y * height))
+    const y1 = Math.min(height, Math.ceil((offset.y + scale.y) * height))
+    for (let y = y0; y < y1; y++) {
+      region.fill(layerIndex, y * width + x0, y * width + x1)
+    }
+  })
+
+  const covered = new Uint8Array(width * height)
+  for (let i = 0; i < covered.length; i++) {
+    covered[i] = region[i] >= 0 && mask[i * 4] > 127 ? 1 : 0
+  }
+
+  return planDilation(width, height, covered, region, ISLAND_DILATION_PIXELS)
 }
