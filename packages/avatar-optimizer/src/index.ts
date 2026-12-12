@@ -46,6 +46,7 @@ export type {
   OptimizationError,
   OptimizationOptions,
   OptimizeModelOptions,
+  RemoveUnusedBlendShapesOptions,
   RemoveUnusedBlendShapesStatistics,
   SimplifyOptions,
   SkeletonOptimizationStatistics,

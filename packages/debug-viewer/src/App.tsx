@@ -55,6 +55,7 @@ function App()
   const [isSimplifying, setIsSimplifying] = useState(false)
   const [lastSimplifyStats, setLastSimplifyStats] = useState<SimplifyStatistics | null>(null)
   const [removeUnusedBlendShapes, setRemoveUnusedBlendShapes] = useState(false)
+  const [discardUnusedBlendShapeInfluence, setDiscardUnusedBlendShapeInfluence] = useState(false)
 
   // エラーを設定すると同時にコンソールにも出力するヘルパー
   const setErrorWithLog = useCallback((message: string | null) =>
@@ -209,7 +210,13 @@ function App()
         atlas: atlasOptions,
         atlasMaterialType,
         textureCompression: DEFAULT_TEXTURE_COMPRESSION_OPTIONS,
-        removeUnusedBlendShapes,
+        removeUnusedBlendShapes: removeUnusedBlendShapes
+          ? {
+              unusedInfluence: discardUnusedBlendShapeInfluence
+                ? 'discard'
+                : 'bake',
+            }
+          : false,
       })
 
       if (result.isErr())
@@ -226,7 +233,7 @@ function App()
     {
       setIsOptimizing(false)
     }
-  }, [vrm, atlasOptions, removeUnusedBlendShapes, setErrorWithLog, reportOptimizationResult])
+  }, [vrm, atlasOptions, removeUnusedBlendShapes, discardUnusedBlendShapeInfluence, setErrorWithLog, reportOptimizationResult])
 
   // マイグレーションなしの最適化のみ（デバッグ用）
   const handleOptimizeOnly = useCallback(async () =>
@@ -244,7 +251,13 @@ function App()
         atlas: atlasOptions,
         atlasMaterialType,
         textureCompression: DEFAULT_TEXTURE_COMPRESSION_OPTIONS,
-        removeUnusedBlendShapes,
+        removeUnusedBlendShapes: removeUnusedBlendShapes
+          ? {
+              unusedInfluence: discardUnusedBlendShapeInfluence
+                ? 'discard'
+                : 'bake',
+            }
+          : false,
       })
 
       if (result.isErr())
@@ -264,7 +277,7 @@ function App()
     {
       setIsOptimizing(false)
     }
-  }, [vrm, atlasOptions, removeUnusedBlendShapes, setErrorWithLog, reportOptimizationResult])
+  }, [vrm, atlasOptions, removeUnusedBlendShapes, discardUnusedBlendShapeInfluence, setErrorWithLog, reportOptimizationResult])
 
   // マイグレーションのみ（デバッグ用）
   const handleMigrateOnly = useCallback(() =>
@@ -661,6 +674,8 @@ function App()
           lastSimplifyStats={lastSimplifyStats}
           removeUnusedBlendShapes={removeUnusedBlendShapes}
           onRemoveUnusedBlendShapesChange={setRemoveUnusedBlendShapes}
+          discardUnusedBlendShapeInfluence={discardUnusedBlendShapeInfluence}
+          onDiscardUnusedBlendShapeInfluenceChange={setDiscardUnusedBlendShapeInfluence}
           defaultModels={defaultModels}
           selectedModel={selectedModel}
           onSelectModel={setSelectedModel}

@@ -83,6 +83,23 @@ export interface SimplifyOptions {
 }
 
 /**
+ * 未参照 BlendShape（MorphTarget）削除時のオプション
+ */
+export interface RemoveUnusedBlendShapesOptions {
+  /**
+   * 削除する BlendShape の現在の `morphTargetInfluences` の扱い。
+   *
+   * - `'bake'`: influence が厳密に 0 でない削除対象の変形を、削除前に
+   *   メッシュの base 頂点属性へ焼き込む。不正な値（`NaN` / `±Infinity`）が
+   *   削除対象にある場合はエラーになり、モデルは変更されない。
+   * - `'discard'`: 従来どおり変形を破棄する。非ゼロの influence は失われる。
+   *
+   * @defaultValue `'bake'`
+   */
+  unusedInfluence?: 'bake' | 'discard'
+}
+
+/**
  * optimizeModel 関数のオプション
  */
 export interface OptimizeModelOptions {
@@ -107,10 +124,12 @@ export interface OptimizeModelOptions {
    *
    * ARKit パーフェクトシンクなど VRM 表情外から直接 BlendShape を操作するモデルでは
    * それらも削除対象になるため、デフォルトは無効（`false`）としている。
+   * `true` は `{ unusedInfluence: 'bake' }` と同じで、非ゼロ influence の変形は
+   * 削除前に base 頂点属性へ焼き込まれる。`false` / 省略時は削除しない。
    *
    * @default false
    */
-  removeUnusedBlendShapes?: boolean
+  removeUnusedBlendShapes?: boolean | RemoveUnusedBlendShapesOptions
   /**
    * 統合後に使うアトラスマテリアルのクラス。
    * 省略時は MToonAtlasMaterial（WebGL 専用）。
@@ -408,6 +427,12 @@ export interface RemoveUnusedBlendShapesStatistics {
   removedBlendShapeCount: number
   /** 残存する BlendShape（MorphTarget）数（全メッシュ合計） */
   remainingBlendShapeCount: number
+  /** 非ゼロ influence を base 頂点属性へ焼き込んだ (メッシュ, BlendShape) 数 */
+  bakedBlendShapeCount: number
+  /** 非ゼロ influence を焼き込んだメッシュ数 */
+  bakedMeshCount: number
+  /** `'discard'` 指定時に、非ゼロ influence のまま破棄した BlendShape 数 */
+  discardedNonZeroBlendShapeCount: number
 }
 
 /**

@@ -242,6 +242,8 @@ interface VRMCanvasProps
   lastSimplifyStats: SimplifyStatistics | null
   removeUnusedBlendShapes: boolean
   onRemoveUnusedBlendShapesChange: (enabled: boolean) => void
+  discardUnusedBlendShapeInfluence: boolean
+  onDiscardUnusedBlendShapeInfluenceChange: (enabled: boolean) => void
   defaultModels: { name: string; path: string }[]
   selectedModel: string
   onSelectModel: (path: string) => void
@@ -295,6 +297,8 @@ function VRMCanvas({
   lastSimplifyStats,
   removeUnusedBlendShapes,
   onRemoveUnusedBlendShapesChange,
+  discardUnusedBlendShapeInfluence,
+  onDiscardUnusedBlendShapeInfluenceChange,
   defaultModels,
   selectedModel,
   onSelectModel,
@@ -463,6 +467,15 @@ function VRMCanvas({
                 onChange={(e) => onRemoveUnusedBlendShapesChange(e.target.checked)}
               />
               Remove Unused BlendShapes
+            </label>
+            <label className="vrm-check">
+              <input
+                type="checkbox"
+                checked={discardUnusedBlendShapeInfluence}
+                onChange={(e) => onDiscardUnusedBlendShapeInfluenceChange(e.target.checked)}
+                disabled={!removeUnusedBlendShapes}
+              />
+              未参照BlendShapeを破棄（ベイクしない）
             </label>
           </div>
           {lastSimplifyStats && (

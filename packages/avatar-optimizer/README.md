@@ -112,17 +112,31 @@ const optimizedResult = await optimizeModel(vrm, {
 const pruneResult = removeUnusedBlendShapes(vrm)
 ```
 
+By default, removal bakes the current `mesh.morphTargetInfluences` into the base vertex attributes before deleting a MorphTarget, so the visually deformed state of a removed shape with a non-zero influence is preserved. Referenced shapes are never baked, and `optimizeModel` does not reset influences. To keep the previous behavior and simply discard removed shapes (non-zero influence values are lost), pass `unusedInfluence: 'discard'`:
+
+```typescript
+const optimizedResult = await optimizeModel(vrm, {
+  removeUnusedBlendShapes: { unusedInfluence: 'discard' },
+})
+
+const pruneResult = removeUnusedBlendShapes(vrm, {
+  unusedInfluence: 'discard',
+})
+```
+
+The returned `RemoveUnusedBlendShapesStatistics` also reports `bakedBlendShapeCount` (number of removed non-zero shapes baked into the base attributes), `bakedMeshCount` (number of meshes that had at least one shape baked), and `discardedNonZeroBlendShapeCount` (number of non-zero shapes discarded when `unusedInfluence: 'discard'` is used).
+
 ## API
 
 ### Main Functions
 
-| Function                       | Description                                                              |
-| ------------------------------ | ------------------------------------------------------------------------ |
-| `loadVRM(source, options?)`    | Load VRM from File, URL, or ArrayBuffer                                  |
-| `optimizeModel(vrm, options?)` | Apply optimization pipeline (including KTX2 compression)                 |
-| `exportVRM(vrm, options?)`     | Export VRM to GLB binary (`options.textureCompression` is `@deprecated`) |
-| `simplifyMeshes(vrm, options)` | Reduce polygon count                                                     |
-| `removeUnusedBlendShapes(vrm)` | Remove MorphTargets not referenced by VRM expressions                    |
+| Function                                 | Description                                                                                  |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `loadVRM(source, options?)`              | Load VRM from File, URL, or ArrayBuffer                                                      |
+| `optimizeModel(vrm, options?)`           | Apply optimization pipeline (including KTX2 compression)                                     |
+| `exportVRM(vrm, options?)`               | Export VRM to GLB binary (`options.textureCompression` is `@deprecated`)                     |
+| `simplifyMeshes(vrm, options)`           | Reduce polygon count                                                                         |
+| `removeUnusedBlendShapes(vrm, options?)` | Remove MorphTargets not referenced by VRM expressions (bakes non-zero influences by default) |
 
 ### WebGPURenderer で読み込む
 
@@ -190,7 +204,7 @@ fs.writeFileSync('output.vrm', Buffer.from(output))
 renderer.dispose()
 ```
 
-`tools/optimize-node.mjs` が同じ処理をする CLI です（`node tools/optimize-node.mjs input.vrm output.vrm`）。
+`tools/optimize-node.mjs` が同じ処理をする CLI です（`node tools/optimize-node.mjs input.vrm output.vrm`）。未参照 BlendShape の削除は `--remove-unused-blend-shapes` で有効化でき（既定では現在の influence がベイクされます）、ベイクせず破棄するには `--unused-blend-shape-influence discard` を併せて指定します（`--unused-blend-shape-influence <bake|discard>` 単独では削除は有効化されません）。
 
 - GPU アダプタが必要です（Vulkan / Metal / D3D12）。GPU の無い Linux でも、Mesa の lavapipe（ソフトウェア Vulkan）があれば動きます
 - `installNodePolyfills()` の画像デコード / エンコードは PNG と JPEG のみ対応です（純 JS の pngjs / jpeg-js）
@@ -207,6 +221,7 @@ renderer.dispose()
 - `OptimizationOptions` - Legacy optimization options type
 - `ExportVRMOptions` - Export settings (`textureCompression` is `@deprecated`)
 - `SimplifyOptions` - Mesh simplification parameters
+- `RemoveUnusedBlendShapesOptions` - Options for `removeUnusedBlendShapes` (`unusedInfluence`)
 - `RemoveUnusedBlendShapesStatistics` - Statistics returned by `removeUnusedBlendShapes`
 - `TextureCompressionOptions` - KTX2 compression settings
 

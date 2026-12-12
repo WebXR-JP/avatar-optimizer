@@ -1,7 +1,12 @@
 import type { VRM } from '@pixiv/three-vrm'
 import { Mesh } from 'three'
 import { describe, expect, it } from 'vitest'
-import { exportVRM, loadVRM, optimizeModel } from '../../src'
+import {
+  exportVRM,
+  loadVRM,
+  optimizeModel,
+  removeUnusedBlendShapes,
+} from '../../src'
 
 /**
  * メッシュごとの有効なモーフ差分ベクトル合計を計算する
@@ -267,6 +272,140 @@ describe('RemoveUnusedBlendShapes Roundtrip', () => {
           )
         }
       }
+    }
+  })
+
+  it('非ゼロ influence の未参照 BlendShape をベイクした頂点が export→reimport 後も一致する', async () => {
+    const response = await fetch('/AliciaSolid.vrm')
+    const originalBuffer = await response.arrayBuffer()
+
+    const loaded = await loadVRM(originalBuffer)
+    expect(loaded.isOk()).toBe(true)
+    if (loaded.isErr()) return
+    const vrm = loaded.value
+
+    // expression から参照されている (mesh, index) を集める
+    const usedByMesh = new Map<Mesh, Set<number>>()
+    for (const expression of vrm.expressionManager?.expressions ?? []) {
+      for (const bind of expression.binds) {
+        const morphBind = bind as unknown as {
+          primitives?: Mesh[]
+          index?: number
+        }
+        if (!morphBind.primitives || typeof morphBind.index !== 'number') {
+          continue
+        }
+        for (const primitive of morphBind.primitives) {
+          let used = usedByMesh.get(primitive)
+          if (!used) {
+            used = new Set<number>()
+            usedByMesh.set(primitive, used)
+          }
+          used.add(morphBind.index)
+        }
+      }
+    }
+
+    // 非ゼロの差分を持つ未参照ターゲットがある最初のメッシュを選ぶ
+    const unusedInfluence = 0.5
+    let targetMesh: Mesh | undefined
+    let unusedIndex = -1
+    vrm.scene.traverse((obj) => {
+      if (targetMesh || !(obj instanceof Mesh)) return
+      if (!obj.morphTargetInfluences) return
+      const posTargets = obj.geometry.morphAttributes.position
+      if (!posTargets || posTargets.length === 0) return
+      const used = usedByMesh.get(obj)
+      const vertexCount = obj.geometry.getAttribute('position').count
+      for (let ti = 0; ti < posTargets.length; ti++) {
+        if (used?.has(ti)) continue
+        const attr = posTargets[ti]
+        let hasNonZeroDelta = false
+        for (let vi = 0; vi < vertexCount && !hasNonZeroDelta; vi++) {
+          for (let c = 0; c < 3; c++) {
+            if (attr.getComponent(vi, c) !== 0) {
+              hasNonZeroDelta = true
+              break
+            }
+          }
+        }
+        if (hasNonZeroDelta) {
+          targetMesh = obj
+          unusedIndex = ti
+          return
+        }
+      }
+    })
+    expect(
+      targetMesh,
+      '未参照 BlendShape を持つメッシュが見つかること',
+    ).toBeDefined()
+    if (!targetMesh) return
+    const mesh: Mesh = targetMesh
+    const meshName = mesh.name
+    const vertexCount = mesh.geometry.getAttribute('position').count
+
+    // ベイク後の期待値を、現在の influence で手計算する
+    const morphAttr = mesh.geometry.morphAttributes.position![unusedIndex]
+    const isRelative = mesh.geometry.morphTargetsRelative
+    const expected = Array.from(
+      mesh.geometry.getAttribute('position').array as ArrayLike<number>,
+    )
+    for (let vi = 0; vi < vertexCount; vi++) {
+      for (let c = 0; c < 3; c++) {
+        const baseValue = expected[vi * 3 + c]
+        const morphValue = morphAttr.getComponent(vi, c)
+        const delta = isRelative ? morphValue : morphValue - baseValue
+        expected[vi * 3 + c] = baseValue + unusedInfluence * delta
+      }
+    }
+
+    mesh.morphTargetInfluences![unusedIndex] = unusedInfluence
+    const pruneResult = removeUnusedBlendShapes(vrm)
+    expect(pruneResult.isOk()).toBe(true)
+    if (pruneResult.isErr()) return
+    expect(pruneResult.value.bakedBlendShapeCount).toBeGreaterThan(0)
+    expect(pruneResult.value.bakedMeshCount).toBeGreaterThan(0)
+
+    const bakedBeforeExport = Array.from(
+      mesh.geometry.getAttribute('position').array as ArrayLike<number>,
+    )
+    expect(bakedBeforeExport.length).toBe(expected.length)
+    for (let i = 0; i < expected.length; i++) {
+      expect(bakedBeforeExport[i], `pre-export idx=${i}`).toBeCloseTo(
+        expected[i],
+        4,
+      )
+    }
+
+    const exported = await exportVRM(vrm)
+    expect(exported.isOk()).toBe(true)
+    if (exported.isErr()) return
+
+    const reloaded = await loadVRM(exported.value)
+    expect(reloaded.isOk()).toBe(true)
+    if (reloaded.isErr()) return
+
+    let reloadedMesh: Mesh | undefined
+    reloaded.value.scene.traverse((obj) => {
+      if (reloadedMesh || !(obj instanceof Mesh)) return
+      if (obj.name !== meshName) return
+      if (obj.geometry.getAttribute('position').count !== vertexCount) return
+      reloadedMesh = obj
+    })
+    expect(
+      reloadedMesh,
+      `再読み込み後に ${meshName} が見つかること`,
+    ).toBeDefined()
+    if (!reloadedMesh) return
+    const meshAfterReload: Mesh = reloadedMesh
+    const actual = Array.from(
+      meshAfterReload.geometry.getAttribute('position')
+        .array as ArrayLike<number>,
+    )
+    expect(actual.length).toBe(expected.length)
+    for (let i = 0; i < expected.length; i++) {
+      expect(actual[i], `post-reload idx=${i}`).toBeCloseTo(expected[i], 4)
     }
   })
 })
