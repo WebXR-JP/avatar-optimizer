@@ -1,5 +1,9 @@
 // #define PHONG
 
+// 直接光の入射光量の上限。diffuse は lightColor / PI なので、1 灯で diffuseColor を超えない。
+// MToonAtlasLightingModel.ts の MTOON_LIGHT_COLOR_MAX と一致させること。
+const float MTOON_LIGHT_COLOR_MAX = 3.141592653589793;
+
 // TODO: MToonAtlasMaterial - パラメータテクスチャサンプリング
 uniform sampler2D uParameterTexture;
 uniform vec2 uParameterTextureSize;     // (texelsPerSlot, slotCount) = (width, height)
@@ -172,7 +176,8 @@ vec3 getDiffuse(
 #if THREE_VRM_THREE_REVISION >= 157
   void RE_Direct_MToon( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in MToonMaterial material, const in float shadow, inout ReflectedLight reflectedLight ) {
     float dotNL = clamp( dot( geometryNormal, directLight.direction ), -1.0, 1.0 );
-    vec3 irradiance = directLight.color;
+    vec3 lightColor = min( directLight.color, vec3( MTOON_LIGHT_COLOR_MAX ) );
+    vec3 irradiance = lightColor;
 
     // directSpecular will be used for rim lighting, not an actual specular
     reflectedLight.directSpecular += irradiance;
@@ -182,7 +187,7 @@ vec3 getDiffuse(
     float shading = getShading( dotNL, shadow, material.shadingShift, material.shadingToony );
 
     // toon shaded diffuse
-    reflectedLight.directDiffuse += getDiffuse( material, shading, directLight.color );
+    reflectedLight.directDiffuse += getDiffuse( material, shading, lightColor );
   }
 
   void RE_IndirectDiffuse_MToon( const in vec3 irradiance, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in MToonMaterial material, inout ReflectedLight reflectedLight ) {
@@ -195,7 +200,8 @@ vec3 getDiffuse(
 #else
   void RE_Direct_MToon( const in IncidentLight directLight, const in GeometricContext geometry, const in MToonMaterial material, const in float shadow, inout ReflectedLight reflectedLight ) {
     float dotNL = clamp( dot( geometry.normal, directLight.direction ), -1.0, 1.0 );
-    vec3 irradiance = directLight.color;
+    vec3 lightColor = min( directLight.color, vec3( MTOON_LIGHT_COLOR_MAX ) );
+    vec3 irradiance = lightColor;
 
     // directSpecular will be used for rim lighting, not an actual specular
     reflectedLight.directSpecular += irradiance;
@@ -205,7 +211,7 @@ vec3 getDiffuse(
     float shading = getShading( dotNL, shadow, material.shadingShift, material.shadingToony );
 
     // toon shaded diffuse
-    reflectedLight.directDiffuse += getDiffuse( material, shading, directLight.color );
+    reflectedLight.directDiffuse += getDiffuse( material, shading, lightColor );
   }
 
   void RE_IndirectDiffuse_MToon( const in vec3 irradiance, const in GeometricContext geometry, const in MToonMaterial material, inout ReflectedLight reflectedLight ) {

@@ -6,12 +6,14 @@
  * その判断が頼る three の private（AnalyticLightNode の setup / setupShadow）の前提を確かめる。
  */
 
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { DirectionalLight, PointLight } from 'three'
 import { float, vec3 } from 'three/tsl'
 import { DirectionalLightNode, PointLightNode } from 'three/webgpu'
 import type { Node, NodeBuilder } from 'three/webgpu'
-import { splitShadow } from '../src/nodes/MToonAtlasLightingModel'
+import { MTOON_LIGHT_COLOR_MAX, splitShadow } from '../src/nodes/MToonAtlasLightingModel'
 
 /** setup に要る最小限のビルダー（直接光の受け渡しだけ記録する） */
 function createBuilder(receiveShadow: boolean, shadowMapEnabled = true)
@@ -123,5 +125,21 @@ describe('splitShadow', () =>
     const result = splitShadow(lightColor, node)
 
     expect(result.color).toBe(lightColor)
+  })
+})
+
+describe('直接光の入射光量の上限', () =>
+{
+  it('GLSL / Node とも PI で clamp される', () =>
+  {
+    expect(MTOON_LIGHT_COLOR_MAX).toBeCloseTo(Math.PI)
+    const frag = readFileSync(resolve(__dirname, '../src/shaders/mtoon.frag'), 'utf8')
+    expect(frag).toContain('const float MTOON_LIGHT_COLOR_MAX = 3.141592653589793;')
+    const clampCount = frag.match(/min\(\s*directLight\.color,\s*vec3\(\s*MTOON_LIGHT_COLOR_MAX\s*\)\s*\)/g)?.length ?? 0
+    expect(clampCount).toBe(2)
+    // Node 側も同じ定数で clamp し、clamp 後の色を diffuse / rim の両方に使うこと
+    const lightingModel = readFileSync(resolve(__dirname, '../src/nodes/MToonAtlasLightingModel.ts'), 'utf8')
+    expect(lightingModel).toContain('color.clamp(0, MTOON_LIGHT_COLOR_MAX)')
+    expect(lightingModel.match(/clampedColor\.mul\(lambert\(/g)?.length ?? 0).toBe(2)
   })
 })

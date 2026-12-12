@@ -8,6 +8,7 @@
  *   shadeColor になる（WebGL 版 MToon と同じ見た目）
  * - リムの乗算値は rimLightingMix を使わず、常に「直接光 + 環境光」を使う
  *   （WebGL 版 MToon の `mix( vec3( 1.0 ), directSpecular, 1.0 )` に合わせる）
+ * - 直接光の入射光量（lightColor）は PI で clamp する（GLSL 版と同じ）
  *
  * マテリアル側で計算した値は、setupVariants で下記の PropertyNode に代入され、
  * このモデルから参照される。
@@ -39,6 +40,9 @@ interface ReflectedLight
   indirectDiffuse: Node<'vec3'>
   indirectSpecular: Node<'vec3'>
 }
+
+/** 直接光の入射光量（lightColor）の上限。GLSL 版の MTOON_LIGHT_COLOR_MAX と一致させること。 */
+export const MTOON_LIGHT_COLOR_MAX = Math.PI
 
 /** 影色（shadeColorFactor × shadeMultiplyTexture） */
 export const shadeColor = property('vec3').toVar('MToonAtlasShadeColor')
@@ -108,6 +112,7 @@ export class MToonAtlasLightingModel extends LightingModel
   direct({ lightDirection, lightColor, lightNode, reflectedLight }: LightingModelDirectInput): void
   {
     const { color, shadow } = splitShadow(lightColor, lightNode)
+    const clampedColor = color.clamp(0, MTOON_LIGHT_COLOR_MAX)
     const out = reflectedLight as ReflectedLight
 
     const dotNL = normalView.dot(lightDirection as Node<'vec3'>).clamp(-1, 1)
@@ -117,10 +122,10 @@ export class MToonAtlasLightingModel extends LightingModel
     const shading = dotNL.add(shadingShift).sub(a).div(b.sub(a)).clamp().mul(shadow)
 
     const feathered = mix(shadeColor, diffuseColor.rgb, shading)
-    out.directDiffuse.addAssign(color.mul(lambert(feathered)))
+    out.directDiffuse.addAssign(clampedColor.mul(lambert(feathered)))
 
     // directSpecular はリムに使う（GLSL 版では Σライト色 / PI を rim に掛ける）
-    out.directSpecular.addAssign(color.mul(lambert(rim)))
+    out.directSpecular.addAssign(clampedColor.mul(lambert(rim)))
   }
 
   indirect(builder: NodeBuilder): void
