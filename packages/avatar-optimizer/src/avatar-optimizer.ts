@@ -17,6 +17,7 @@ import {
   OffsetScale,
   OptimizationError,
   OptimizeModelOptions,
+  RemoveUnusedBlendShapesOptions,
   RemoveUnusedBlendShapesStatistics,
 } from './types'
 import {
@@ -68,6 +69,13 @@ export function optimizeModel(
     const materialInfoResult = getMToonMaterialInfoFromObject3D(rootNode)
 
     const excludedMeshes = new Set<Mesh>()
+    // true は既定のベイク動作と同じため、オブジェクト指定時だけオプションを渡す
+    const removeUnusedBlendShapesOptions:
+      | RemoveUnusedBlendShapesOptions
+      | undefined =
+      typeof options.removeUnusedBlendShapes === 'object'
+        ? options.removeUnusedBlendShapes
+        : undefined
     let blendShapeStats: RemoveUnusedBlendShapesStatistics | undefined
     let simplifyStats: SimplifyStatistics | undefined
     let combineResult: CombinedMeshResult
@@ -157,7 +165,10 @@ export function optimizeModel(
       // 未使用 BlendShape（表情から参照されない MorphTarget）の削除
       // 簡略化より先に実行し、未参照 BlendShape のみを持っていたメッシュも簡略化対象に含める
       if (options.removeUnusedBlendShapes) {
-        blendShapeStats = yield* removeUnusedBlendShapes(vrm)
+        blendShapeStats = yield* removeUnusedBlendShapes(
+          vrm,
+          removeUnusedBlendShapesOptions,
+        )
       }
 
       // メッシュ簡略化（オプションが設定されている場合）
@@ -305,7 +316,10 @@ export function optimizeModel(
 
       // 未使用 BlendShape の削除（重複実行ではスキップ）
       if (options.removeUnusedBlendShapes && !isAlreadyOptimized) {
-        blendShapeStats = yield* removeUnusedBlendShapes(vrm)
+        blendShapeStats = yield* removeUnusedBlendShapes(
+          vrm,
+          removeUnusedBlendShapesOptions,
+        )
       }
 
       // 簡略化は再実行のたびに頂点が減り続けるので、重複実行では行わない

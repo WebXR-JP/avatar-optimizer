@@ -4,10 +4,18 @@
  */
 
 import type { VRM } from '@pixiv/three-vrm'
-import { ok, Result } from 'neverthrow'
-import { BufferAttribute, BufferGeometry, Mesh } from 'three'
+import { err, ok, Result } from 'neverthrow'
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Float32BufferAttribute,
+  type InterleavedBufferAttribute,
+  Mesh,
+  SkinnedMesh,
+} from 'three'
 import type {
   OptimizationError,
+  RemoveUnusedBlendShapesOptions,
   RemoveUnusedBlendShapesStatistics,
 } from '../types'
 
@@ -33,9 +41,21 @@ interface MeshMorphPlan {
   mesh: Mesh
   targetCount: number
   keptOldIndices: number[]
+  /** 削除対象のうち現在の influence が厳密に 0 でない [旧インデックス, weight] */
+  bakeEntries: Array<[number, number]>
   oldToNew: Map<number, number>
   hasChanges: boolean
   signature: string
+}
+
+type MorphAttributeLike = BufferAttribute | InterleavedBufferAttribute
+
+interface PreparedGeometryMorph {
+  /** ベイク後の base 属性（ベイク対象のキーだけ。キーは属性名） */
+  newBaseAttributes: Map<string, BufferAttribute>
+  nextMorphAttributes: BufferGeometry['morphAttributes']
+  nextMorphTargetsRelative: boolean
+  hasBakedBase: boolean
 }
 
 function isMorphTargetBindLike(bind: unknown): bind is MorphTargetBindLike {
@@ -98,45 +118,242 @@ function shallowCloneGeometry(geometry: BufferGeometry): BufferGeometry {
   return cloned
 }
 
-function applyMorphFilteringToGeometry(
+function readAttributeComponent(
+  attribute: MorphAttributeLike,
+  vertexIndex: number,
+  component: number,
+): number {
+  // getComponent は正規化属性の逆正規化とインターリーブ属性の offset を内包するため、
+  // 元配列の型によらず現在の頂点値を取得できる
+  return attribute.getComponent(vertexIndex, component)
+}
+
+function buildMorphSignature(
+  keptOldIndices: number[],
+  bakeEntries: Array<[number, number]>,
+): string {
+  return `kept=${keptOldIndices.join(',')}|bake=${bakeEntries
+    .map(([oldIndex, weight]) => `${oldIndex}:${weight}`)
+    .join(',')}`
+}
+
+function normalizeXyzComponents(
+  values: Float32Array,
+  itemSize: number,
+  count: number,
+): void {
+  for (let vertexIndex = 0; vertexIndex < count; vertexIndex++) {
+    const offset = vertexIndex * itemSize
+    const x = values[offset]
+    const y = values[offset + 1]
+    const z = values[offset + 2]
+    const length = Math.sqrt(x * x + y * y + z * z)
+    if (length > 0 && Number.isFinite(length)) {
+      values[offset] = x / length
+      values[offset + 1] = y / length
+      values[offset + 2] = z / length
+    }
+  }
+}
+
+function computeBakedBaseAttribute(
+  baseAttribute: MorphAttributeLike,
+  entries: Array<{ morphAttribute: MorphAttributeLike; weight: number }>,
+  morphTargetsRelative: boolean,
+  attributeName: string,
+): BufferAttribute {
+  const { count, itemSize } = baseAttribute
+  const values = new Float32Array(count * itemSize)
+
+  for (let vertexIndex = 0; vertexIndex < count; vertexIndex++) {
+    for (let component = 0; component < itemSize; component++) {
+      values[vertexIndex * itemSize + component] = readAttributeComponent(
+        baseAttribute,
+        vertexIndex,
+        component,
+      )
+    }
+  }
+
+  for (const { morphAttribute, weight } of entries) {
+    const vertexLimit = Math.min(count, morphAttribute.count)
+    // base と morph で itemSize が異なる場合は共通成分だけ加算し、残りは base のままにする
+    const componentLimit = Math.min(itemSize, morphAttribute.itemSize)
+    for (let vertexIndex = 0; vertexIndex < vertexLimit; vertexIndex++) {
+      for (let component = 0; component < componentLimit; component++) {
+        const morphValue = readAttributeComponent(
+          morphAttribute,
+          vertexIndex,
+          component,
+        )
+        const delta = morphTargetsRelative
+          ? morphValue
+          : morphValue -
+            readAttributeComponent(baseAttribute, vertexIndex, component)
+        values[vertexIndex * itemSize + component] += weight * delta
+      }
+    }
+  }
+
+  if (
+    (attributeName === 'normal' || attributeName === 'tangent') &&
+    itemSize >= 3
+  ) {
+    // tangent の第 4 成分は正規化の対象外のため、xyz だけを再正規化する
+    normalizeXyzComponents(values, itemSize, count)
+  }
+
+  const baked = new Float32BufferAttribute(values, itemSize)
+  baked.name = baseAttribute.name ?? ''
+  return baked
+}
+
+function computeRelativeMorphAttribute(
+  morphAttribute: MorphAttributeLike,
+  baseAttribute: MorphAttributeLike,
+): BufferAttribute {
+  const { count, itemSize } = morphAttribute
+  const values = new Float32Array(count * itemSize)
+
+  for (let vertexIndex = 0; vertexIndex < count; vertexIndex++) {
+    for (let component = 0; component < itemSize; component++) {
+      const morphValue = readAttributeComponent(
+        morphAttribute,
+        vertexIndex,
+        component,
+      )
+      const baseValue =
+        component < baseAttribute.itemSize && vertexIndex < baseAttribute.count
+          ? readAttributeComponent(baseAttribute, vertexIndex, component)
+          : 0
+      values[vertexIndex * itemSize + component] = morphValue - baseValue
+    }
+  }
+
+  const converted = new Float32BufferAttribute(values, itemSize)
+  converted.name = morphAttribute.name ?? ''
+  return converted
+}
+
+/**
+ * ジオメトリへの適用前に、新しい base 属性と残す morph ターゲットを計算する。
+ * 計算は元の属性だけを参照するため、この時点でジオメトリは変更されない。
+ */
+function prepareGeometryMorph(
   geometry: BufferGeometry,
   keptOldIndices: number[],
+  bakeEntries: Array<[number, number]>,
+): PreparedGeometryMorph {
+  const morphTargetsRelative = geometry.morphTargetsRelative
+  const morphAttributes = geometry.morphAttributes as Record<
+    string,
+    MorphAttributeLike[] | undefined
+  >
+  const morphKeys = Object.keys(morphAttributes)
+
+  const newBaseAttributes = new Map<string, BufferAttribute>()
+  if (bakeEntries.length > 0) {
+    for (const key of morphKeys) {
+      const baseAttribute = geometry.attributes[key] as
+        | MorphAttributeLike
+        | undefined
+      const morphList = morphAttributes[key]
+      if (!baseAttribute || !Array.isArray(morphList)) continue
+
+      const entries: Array<{
+        morphAttribute: MorphAttributeLike
+        weight: number
+      }> = []
+      for (const [oldIndex, weight] of bakeEntries) {
+        const morphAttribute = morphList[oldIndex]
+        if (morphAttribute) {
+          entries.push({ morphAttribute, weight })
+        }
+      }
+      if (entries.length === 0) continue
+
+      newBaseAttributes.set(
+        key,
+        computeBakedBaseAttribute(
+          baseAttribute,
+          entries,
+          morphTargetsRelative,
+          key,
+        ),
+      )
+    }
+  }
+
+  const hasBakedBase = newBaseAttributes.size > 0
+  // 絶対ターゲットはベイク後に base が変わるため、残すターゲットを
+  // 旧 base からの差分へ変換して相対形式に統一する
+  const convertAbsoluteTargets = !morphTargetsRelative && hasBakedBase
+
+  const nextMorphAttributes: Record<string, MorphAttributeLike[]> = {}
+  if (keptOldIndices.length > 0) {
+    for (const key of morphKeys) {
+      const list = morphAttributes[key]
+      if (!Array.isArray(list) || list.length === 0) continue
+
+      const baseAttribute = geometry.attributes[key] as
+        | MorphAttributeLike
+        | undefined
+      // 絶対ターゲットを相対形式へ変換するとき、base 属性が無いキーは
+      // 差分へ変換できないため落とす（base が無いモーフは描画に寄与しない）
+      if (convertAbsoluteTargets && !baseAttribute) continue
+      const filtered: MorphAttributeLike[] = []
+      let allPresent = true
+      for (const oldIdx of keptOldIndices) {
+        const attr = list[oldIdx]
+        if (!attr) {
+          allPresent = false
+          break
+        }
+        filtered.push(
+          convertAbsoluteTargets && baseAttribute
+            ? computeRelativeMorphAttribute(attr, baseAttribute)
+            : attr,
+        )
+      }
+      if (allPresent && filtered.length > 0) {
+        nextMorphAttributes[key] = filtered
+      }
+    }
+  }
+
+  return {
+    newBaseAttributes,
+    nextMorphAttributes:
+      nextMorphAttributes as BufferGeometry['morphAttributes'],
+    nextMorphTargetsRelative:
+      keptOldIndices.length === 0
+        ? false
+        : convertAbsoluteTargets
+          ? true
+          : morphTargetsRelative,
+    hasBakedBase,
+  }
+}
+
+function applyPreparedGeometryMorph(
+  geometry: BufferGeometry,
+  prepared: PreparedGeometryMorph,
 ): void {
-  if (keptOldIndices.length === 0) {
-    geometry.morphAttributes = {}
-    geometry.morphTargetsRelative = false
+  if (prepared.hasBakedBase) {
+    // base 属性を差し替える前に dispose し、dispose 時点の属性を解放させる
     geometry.dispatchEvent({ type: 'dispose' })
+    for (const [name, attribute] of prepared.newBaseAttributes) {
+      geometry.setAttribute(name, attribute)
+    }
+    geometry.morphAttributes = prepared.nextMorphAttributes
+    geometry.morphTargetsRelative = prepared.nextMorphTargetsRelative
+    geometry.computeBoundingBox()
+    geometry.computeBoundingSphere()
     return
   }
 
-  const nextMorphAttributes: Partial<
-    Record<keyof BufferGeometry['morphAttributes'], BufferAttribute[]>
-  > = {}
-  const oldMorphAttributes = geometry.morphAttributes
-
-  for (const key of Object.keys(oldMorphAttributes) as Array<
-    keyof typeof oldMorphAttributes
-  >) {
-    const list = oldMorphAttributes[key]
-    if (!Array.isArray(list) || list.length === 0) continue
-
-    const filtered: BufferAttribute[] = []
-    let allPresent = true
-    for (const oldIdx of keptOldIndices) {
-      const attr = list[oldIdx]
-      if (!attr) {
-        allPresent = false
-        break
-      }
-      filtered.push(attr as BufferAttribute)
-    }
-    if (allPresent && filtered.length > 0) {
-      nextMorphAttributes[key] = filtered
-    }
-  }
-
-  geometry.morphAttributes =
-    nextMorphAttributes as BufferGeometry['morphAttributes']
+  geometry.morphAttributes = prepared.nextMorphAttributes
+  geometry.morphTargetsRelative = prepared.nextMorphTargetsRelative
   geometry.dispatchEvent({ type: 'dispose' })
 }
 
@@ -293,20 +510,29 @@ function remapExpressionBindIndices(
  * リマップする。
  *
  * - `weight === 0` のバインドであっても、`morphTargetBinds` に登録されていれば参照ありとして保持する
- * - 共有 `BufferGeometry` でメッシュごとに保持セットが異なる場合は浅い複製を作って独立させる
+ * - 既定では、削除対象のうち現在の `morphTargetInfluences` が厳密に 0 でない BlendShape の変形を
+ *   削除前に base 頂点属性へ焼き込む。`{ unusedInfluence: 'discard' }` の場合は従来どおり破棄する
+ * - 共有 `BufferGeometry` でメッシュごとに保持セットやベイク重みが異なる場合は浅い複製を作って独立させる
  * - 変更した `BufferGeometry` には `dispose` イベントを発火し Three.js の MorphTarget キャッシュを無効化する
  *
  * @param vrm - 処理対象の VRM インスタンス
- * @returns 削除前後の統計情報
+ * @param options - 削除する BlendShape の現在の influence の扱い（既定は焼き込み）
+ * @returns 削除前後の統計情報。削除対象に `NaN` / `±Infinity` の influence がある場合は
+ *   `INVALID_PARAMETER` を返し、モデルは変更されない
  */
 export function removeUnusedBlendShapes(
   vrm: VRM,
+  options?: RemoveUnusedBlendShapesOptions,
 ): Result<RemoveUnusedBlendShapesStatistics, OptimizationError> {
+  const unusedInfluence = options?.unusedInfluence ?? 'bake'
   const stats: RemoveUnusedBlendShapesStatistics = {
     processedMeshCount: 0,
     originalBlendShapeCount: 0,
     removedBlendShapeCount: 0,
     remainingBlendShapeCount: 0,
+    bakedBlendShapeCount: 0,
+    bakedMeshCount: 0,
+    discardedNonZeroBlendShapeCount: 0,
   }
 
   // 1. シーン内の全 Mesh とそれぞれの現在の MorphTarget 数を収集
@@ -363,18 +589,46 @@ export function removeUnusedBlendShapes(
         }
       }
 
+      // 削除対象の現在の influence を集める。undefined / 長さ不足 / 0（-0 を含む）は 0 扱いとし、
+      // 負値や 1 超は clamp せずそのまま線形に適用する対象として扱う
+      const bakeEntries: Array<[number, number]> = []
+      let discardedNonZeroCount = 0
+      for (let i = 0; i < targetCount; i++) {
+        if (usedSet?.has(i)) continue
+        const rawInfluence = mesh.morphTargetInfluences?.[i]
+        const weight = typeof rawInfluence === 'number' ? rawInfluence : 0
+        if (weight === 0) continue
+        if (unusedInfluence === 'bake') {
+          if (!Number.isFinite(weight)) {
+            return err({
+              type: 'INVALID_PARAMETER',
+              message: `削除対象の BlendShape の influence が有限ではありません (mesh: ${mesh.name || '(unnamed)'}, index: ${i}): ${weight}`,
+            })
+          }
+          bakeEntries.push([i, weight])
+        } else {
+          discardedNonZeroCount++
+        }
+      }
+
       const hasChanges = keptOldIndices.length < targetCount
-      signature = hasChanges ? keptOldIndices.join(',') : 'ALL'
+      signature = buildMorphSignature(keptOldIndices, bakeEntries)
 
       stats.processedMeshCount++
       stats.originalBlendShapeCount += targetCount
       stats.remainingBlendShapeCount += keptOldIndices.length
       stats.removedBlendShapeCount += targetCount - keptOldIndices.length
+      stats.bakedBlendShapeCount += bakeEntries.length
+      if (bakeEntries.length > 0) {
+        stats.bakedMeshCount++
+      }
+      stats.discardedNonZeroBlendShapeCount += discardedNonZeroCount
 
       planByMesh.set(mesh, {
         mesh,
         targetCount,
         keptOldIndices,
+        bakeEntries,
         oldToNew,
         hasChanges,
         signature,
@@ -395,22 +649,58 @@ export function removeUnusedBlendShapes(
     return ok(stats)
   }
 
-  // 4. BufferGeometry の morphAttributes を更新（共有関係に配慮）
-  const updatedGeometries = new Set<BufferGeometry>()
-  const clonedGeometryCache = new Map<
+  // 4. 破壊的変更を commit する前に、ジオメトリごとにベイク後の base 属性と
+  // 残す morph ターゲットをすべて計算する（共有ジオメトリでは signature ごとに1つ）
+  const preparedByGeometry = new Map<
     BufferGeometry,
-    Map<string, BufferGeometry>
+    Map<string, PreparedGeometryMorph>
   >()
-
   for (const plan of planByMesh.values()) {
     if (!plan.hasChanges) continue
     const originalGeometry = plan.mesh.geometry
     if (!originalGeometry) continue
 
+    let bySignature = preparedByGeometry.get(originalGeometry)
+    if (!bySignature) {
+      bySignature = new Map<string, PreparedGeometryMorph>()
+      preparedByGeometry.set(originalGeometry, bySignature)
+    }
+    if (!bySignature.has(plan.signature)) {
+      bySignature.set(
+        plan.signature,
+        prepareGeometryMorph(
+          originalGeometry,
+          plan.keptOldIndices,
+          plan.bakeEntries,
+        ),
+      )
+    }
+  }
+
+  // 5. BufferGeometry の morphAttributes を更新（共有関係に配慮）
+  const updatedGeometries = new Set<BufferGeometry>()
+  const clonedGeometryCache = new Map<
+    BufferGeometry,
+    Map<string, BufferGeometry>
+  >()
+  const bakedMeshes = new Set<Mesh>()
+
+  for (const plan of planByMesh.values()) {
+    if (!plan.hasChanges) continue
+    const originalGeometry = plan.mesh.geometry
+    if (!originalGeometry) continue
+    const prepared = preparedByGeometry
+      .get(originalGeometry)
+      ?.get(plan.signature)
+    if (!prepared) continue
+    if (prepared.hasBakedBase) {
+      bakedMeshes.add(plan.mesh)
+    }
+
     const sigSet = signaturesByGeometry.get(originalGeometry)
     if (sigSet && sigSet.size === 1) {
       if (!updatedGeometries.has(originalGeometry)) {
-        applyMorphFilteringToGeometry(originalGeometry, plan.keptOldIndices)
+        applyPreparedGeometryMorph(originalGeometry, prepared)
         updatedGeometries.add(originalGeometry)
       }
     } else {
@@ -422,20 +712,34 @@ export function removeUnusedBlendShapes(
       let cloned = sigCache.get(plan.signature)
       if (!cloned) {
         cloned = shallowCloneGeometry(originalGeometry)
-        applyMorphFilteringToGeometry(cloned, plan.keptOldIndices)
+        applyPreparedGeometryMorph(cloned, prepared)
         sigCache.set(plan.signature, cloned)
       }
       plan.mesh.geometry = cloned
     }
   }
 
-  // 5. メッシュ側の morphTargetInfluences / morphTargetDictionary を更新
+  // ベイクしたジオメトリを使う SkinnedMesh は、キャッシュ済みの境界計算を破棄する
+  for (const mesh of bakedMeshes) {
+    if (!(mesh instanceof SkinnedMesh)) continue
+    // three の型では非 null だが、実行時の初期値は null で、
+    // null は「未計算のため再計算する」ことを表すため null を代入する。
+    // 交差型では元の型が残るため、一度 unknown を経由して代入可能な形にする
+    const skinnedMesh = mesh as unknown as {
+      boundingBox: unknown
+      boundingSphere: unknown
+    }
+    skinnedMesh.boundingBox = null
+    skinnedMesh.boundingSphere = null
+  }
+
+  // 6. メッシュ側の morphTargetInfluences / morphTargetDictionary を更新
   for (const plan of planByMesh.values()) {
     if (!plan.hasChanges) continue
     updateMeshMorphTargets(plan.mesh, plan.keptOldIndices, plan.oldToNew)
   }
 
-  // 6. expressionManager の MorphTargetBind.index をリマップ
+  // 7. expressionManager の MorphTargetBind.index をリマップ
   remapExpressionBindIndices(vrm, planByMesh)
 
   return ok(stats)

@@ -2,7 +2,7 @@
  * Node で VRM を最適化する CLI（@webxr-jp/avatar-optimizer/node の利用例を兼ねる）
  *
  *   pnpm -F @webxr-jp/avatar-optimizer run build
- *   node tools/optimize-node.mjs input.vrm output.vrm [--resolution 2048] [--remove-unused-blend-shapes]
+ *   node tools/optimize-node.mjs input.vrm output.vrm [--resolution 2048] [--remove-unused-blend-shapes] [--unused-blend-shape-influence <bake|discard>]
  *
  * アトラス合成は WebGPU（`webgpu` パッケージ = Dawn）で行う。
  * GPU の無い環境でも、Vulkan のソフトウェア実装（lavapipe など）があれば動く。
@@ -21,10 +21,41 @@ const resolutionIndex = args.indexOf('--resolution')
 const resolution =
   resolutionIndex >= 0 ? Number(args[resolutionIndex + 1]) : 2048
 const removeUnusedBlendShapes = args.includes('--remove-unused-blend-shapes')
+const unusedInfluenceIndex = args.indexOf('--unused-blend-shape-influence')
+const unusedInfluence =
+  unusedInfluenceIndex >= 0 ? args[unusedInfluenceIndex + 1] : undefined
 
 if (!input || !output) {
   console.error(
-    'usage: node tools/optimize-node.mjs input.vrm output.vrm [--resolution 2048] [--remove-unused-blend-shapes]',
+    'usage: node tools/optimize-node.mjs input.vrm output.vrm [--resolution 2048] [--remove-unused-blend-shapes] [--unused-blend-shape-influence <bake|discard>]',
+  )
+  process.exit(2)
+}
+
+if (
+  unusedInfluenceIndex >= 0 &&
+  (unusedInfluence === undefined || unusedInfluence.startsWith('--'))
+) {
+  console.error(
+    '--unused-blend-shape-influence には bake または discard を指定してください',
+  )
+  process.exit(2)
+}
+
+if (unusedInfluenceIndex >= 0 && !removeUnusedBlendShapes) {
+  console.error(
+    '--unused-blend-shape-influence は --remove-unused-blend-shapes と併せて指定してください',
+  )
+  process.exit(2)
+}
+
+if (
+  unusedInfluence !== undefined &&
+  unusedInfluence !== 'bake' &&
+  unusedInfluence !== 'discard'
+) {
+  console.error(
+    '--unused-blend-shape-influence には bake または discard を指定してください',
   )
   process.exit(2)
 }
@@ -56,7 +87,10 @@ const vrm = loaded.value
 const t1 = performance.now()
 const optimized = await optimizeModel(vrm, {
   atlas: { defaultResolution: resolution, renderer },
-  removeUnusedBlendShapes,
+  removeUnusedBlendShapes:
+    unusedInfluence !== undefined
+      ? { unusedInfluence }
+      : removeUnusedBlendShapes,
 })
 if (optimized.isErr()) fail('最適化', optimized.error)
 if (optimized.value.atlasSkipped) {
