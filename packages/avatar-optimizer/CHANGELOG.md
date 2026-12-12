@@ -1,5 +1,11 @@
 # @webxr-jp/avatar-optimizer
 
+## 0.9.0
+
+### Minor Changes
+
+- 26ad4c2: 未参照 BlendShape 削除時に既定で現在の influence を焼き込む。従来動作は unusedInfluence: 'discard'
+
 ## 0.8.2
 
 ### Patch Changes
