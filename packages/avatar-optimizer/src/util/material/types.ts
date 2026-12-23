@@ -7,7 +7,7 @@ import type {
   MToonAtlasMaterialConstructor,
   MToonAtlasMaterialLike,
 } from '@webxr-jp/mtoon-atlas'
-import { Matrix3, Mesh } from 'three'
+import { Matrix3, Mesh, Texture } from 'three'
 import type { SimplifyStatistics } from '../../process/simplify'
 import type {
   MToonLikeMaterial,
@@ -135,14 +135,37 @@ export type RenderMode =
   | 'transparent'
 
 /**
- * 統合メッシュのグループのキー（レンダーモード × 両面表示）
+ * 統合メッシュのグループのキー（レンダーモード × 両面表示 × マットキャップ）
  *
  * 片面のマテリアルはレンダーモード名そのまま、両面表示（side === DoubleSide）の
  * マテリアルは `_doubleSided` を付ける。結合後の共有マテリアルは side を
  * 1 値しか持てないため、両面と片面を同じグループにまとめると、口の中など
  * 裏から見る面が描かれなくなる（または片面の裏が見えてしまう）
+ *
+ * マットキャップも共有マテリアルに 1 枚しか持てないため、異なる画像が混在するときは
+ * 種類ごとに分け、2 種類目から `_matcap2`、`_matcap3` … を付ける
  */
-export type MeshGroupKey = RenderMode | `${RenderMode}_doubleSided`
+export type MeshGroupKey =
+  | SidedRenderModeKey
+  | `${SidedRenderModeKey}_matcap${number}`
+
+type SidedRenderModeKey = RenderMode | `${RenderMode}_doubleSided`
+
+/**
+ * 1 つの統合メッシュ・統合マテリアルにまとめるマテリアルの集まり
+ */
+export interface MaterialInfoGroup {
+  /** グループのキー */
+  key: MeshGroupKey
+  /** レンダーモード */
+  renderMode: RenderMode
+  /** 両面表示か */
+  doubleSided: boolean
+  /** グループで使うマットキャップ（どのマテリアルも持たなければ null） */
+  matcapTexture: Texture | null
+  /** グループに属するマテリアルの情報 */
+  materialInfos: MaterialInfo[]
+}
 
 /**
  * マテリアル情報（アウトライン情報を含む）
@@ -224,7 +247,7 @@ export interface CombinedMeshResult {
    * VRM が出力される点に注意。
    */
   atlasSkipped?: AtlasSkipped
-  /** レンダーモード × 両面表示ごとのメッシュグループ */
+  /** レンダーモード × 両面表示 × マットキャップごとのメッシュグループ */
   groups: Map<MeshGroupKey, MeshGroup>
   /**
    * マテリアルからスロット情報へのマッピング

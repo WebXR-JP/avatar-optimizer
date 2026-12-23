@@ -30,7 +30,7 @@ import type {
   OptimizeModelOptions,
   TextureCompressionOptions,
 } from '../types'
-import type { MaterialInfo, RenderMode } from '../util/material/types'
+import type { MaterialInfo } from '../util/material/types'
 
 /**
  * MToonAtlasMaterial / MToonAtlasNodeMaterial が実際に参照する 8 スロット
@@ -100,22 +100,16 @@ function parseKtx2Texture(
 }
 
 /**
- * レンダーモードごとの代表マテリアルから、圧縮対象となるユニークなテクスチャを収集する
+ * 圧縮対象となるユニークなテクスチャを収集する
+ *
+ * アトラスは全マテリアルで共有しているが、マットキャップはアトラス化されず
+ * マテリアルごとに異なりうるので、代表だけでなくすべてのマテリアルから集める
  */
 function collectUniqueTargetTextures(
   materialInfos: MaterialInfo[],
 ): Map<string, Texture> {
-  const seenRenderModes = new Set<RenderMode>()
-  const representativeMaterials: MToonLikeMaterial[] = []
-
-  for (const info of materialInfos) {
-    if (seenRenderModes.has(info.renderMode)) continue
-    seenRenderModes.add(info.renderMode)
-    representativeMaterials.push(info.material)
-  }
-
   const uniqueTextures = new Map<string, Texture>()
-  for (const material of representativeMaterials) {
+  for (const { material } of materialInfos) {
     for (const slot of ATLASED_MATERIAL_SLOTS) {
       const texture = getMaterialSlotTexture(material, slot)
       if (!texture) continue
