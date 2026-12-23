@@ -463,7 +463,9 @@ export type VRMLoaderError =
 export interface TextureCompressionOptions {
   /**
    * UASTC 品質レベル (0-4)
-   * @default 2 (Default)
+   *
+   * 上げるほど圧縮に時間がかかる（2048² のアトラス 3 枚で、0 は約 4 秒、2 は約 30 秒）
+   * @default 0 (Fastest)
    */
   quality?: UastcQuality
 

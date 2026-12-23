@@ -19,7 +19,11 @@ import {
   rememberKtx2Source,
   resolveKtx2Loader,
 } from '@webxr-jp/mtoon-atlas'
-import { compressToKtx2, initBasisEncoder } from '@webxr-jp/texture-compression'
+import {
+  compressToKtx2,
+  initBasisEncoder,
+  UastcQuality,
+} from '@webxr-jp/texture-compression'
 import { err, ok, Result, ResultAsync, safeTry } from 'neverthrow'
 import { RepeatWrapping, SRGBColorSpace, Texture } from 'three'
 import type { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
@@ -195,9 +199,12 @@ async function encodeTextureToKtx2(
   }
 
   const compressResult = await compressToKtx2(rgbaData, width, height, {
-    quality: compression.quality,
+    // compressToKtx2 の既定値（quality: 2, generateMipmaps: true）ではなく、
+    // TextureCompressionOptions の既定値を使う。アトラスは 2048² が複数枚になり、
+    // quality: 2 では圧縮に数十秒かかるため、最速を既定にしている
+    quality: compression.quality ?? UastcQuality.Fastest,
     compressionLevel: compression.compressionLevel,
-    generateMipmaps: compression.generateMipmaps,
+    generateMipmaps: compression.generateMipmaps ?? false,
     supercompression: compression.supercompression,
     // KTX2 の DFD transferFunction を sRGB にするため colorSpace と一致させる
     srgb: texture.colorSpace === SRGBColorSpace,

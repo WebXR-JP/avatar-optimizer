@@ -71,7 +71,7 @@ import {
 
 const optimizeResult = await optimizeModel(vrm, {
   textureCompression: {
-    quality: UastcQuality.Default,
+    quality: UastcQuality.Fastest, // default; higher levels take much longer to encode
     supercompression: true,
   },
 })
