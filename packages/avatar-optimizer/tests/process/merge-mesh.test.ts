@@ -715,5 +715,131 @@ describe('merge-mesh', () => {
         expect(merged.getAttribute('mtoonMaterialSlot').count).toBe(3)
       }
     })
+
+    describe('skinIndex の配列型が揃っていないメッシュのマージ', () => {
+      /**
+       * 全頂点が末尾のボーンに追従する三角形1枚の SkinnedMesh を作成する
+       */
+      function createSkinnedTriangle(
+        SkinIndexArray:
+          | Uint8ArrayConstructor
+          | Uint16ArrayConstructor
+          | Uint32ArrayConstructor,
+        boneCount: number,
+      ): SkinnedMesh {
+        const lastBoneIndex = boneCount - 1
+        const geometry = new BufferGeometry()
+        geometry.setAttribute(
+          'position',
+          new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3),
+        )
+        geometry.setAttribute(
+          'skinIndex',
+          new BufferAttribute(
+            SkinIndexArray.from(
+              [0, 1, 2].flatMap(() => [lastBoneIndex, 0, 0, 0]),
+            ),
+            4,
+          ),
+        )
+        geometry.setAttribute(
+          'skinWeight',
+          new BufferAttribute(
+            new Float32Array([0, 1, 2].flatMap(() => [1, 0, 0, 0])),
+            4,
+          ),
+        )
+
+        const mesh = new SkinnedMesh(geometry, new MToonMaterial())
+        const bones = Array.from({ length: boneCount }, () => new Bone())
+        mesh.bind(new Skeleton(bones), new Matrix4())
+        return mesh
+      }
+
+      /** 指定頂点の第1ジョイントが指すボーンを統合スケルトンから引く */
+      function getFirstJointBone(geometry: BufferGeometry, vertex: number) {
+        const skeleton = geometry.userData.skeleton as Skeleton
+        return skeleton.bones[geometry.getAttribute('skinIndex').getX(vertex)]
+      }
+
+      it.each([
+        ['描画済み → 未描画', Uint32Array, Uint16Array],
+        ['未描画 → 描画済み', Uint16Array, Uint32Array],
+        [
+          '描画済み → 未描画（JOINTS_0 が UNSIGNED_BYTE）',
+          Uint32Array,
+          Uint8Array,
+        ],
+      ])(
+        'WebGPURenderer が一部のメッシュだけ Uint32Array に差し替えていてもマージできる: %s',
+        (_label, FirstArray, SecondArray) => {
+          const mesh1 = createSkinnedTriangle(FirstArray, 2)
+          const mesh2 = createSkinnedTriangle(SecondArray, 3)
+
+          const result = mergeGeometriesWithSlotAttribute(
+            [mesh1, mesh2],
+            new Map<Mesh, number>([
+              [mesh1, 0],
+              [mesh2, 1],
+            ]),
+            'mtoonMaterialSlot',
+          )
+
+          const [merged] = result._unsafeUnwrap()
+          const skinIndex = merged.getAttribute('skinIndex')
+          expect(skinIndex.array).toBeInstanceOf(Uint16Array)
+          expect(skinIndex.count).toBe(6)
+          expect(getFirstJointBone(merged, 0)).toBe(mesh1.skeleton.bones[1])
+          expect(getFirstJointBone(merged, 3)).toBe(mesh2.skeleton.bones[2])
+
+          // 元のジオメトリは変更しない
+          expect(mesh1.geometry.getAttribute('skinIndex').array).toBeInstanceOf(
+            FirstArray,
+          )
+          expect(mesh1.geometry.getAttribute('skinIndex').getX(0)).toBe(1)
+        },
+      )
+
+      it('描画済みの SkinnedMesh と skinIndex を持たない Mesh をマージできる', () => {
+        const skinned = createSkinnedTriangle(Uint32Array, 2)
+        const rigidGeometry = new BufferGeometry()
+        rigidGeometry.setAttribute(
+          'position',
+          new BufferAttribute(new Float32Array([0, 0, 1, 1, 0, 1, 0, 1, 1]), 3),
+        )
+        const rigid = new Mesh(rigidGeometry, new MToonMaterial())
+
+        const result = mergeGeometriesWithSlotAttribute(
+          [skinned, rigid],
+          new Map<Mesh, number>([
+            [skinned, 0],
+            [rigid, 1],
+          ]),
+          'mtoonMaterialSlot',
+        )
+
+        const [merged] = result._unsafeUnwrap()
+        expect(getFirstJointBone(merged, 0)).toBe(skinned.skeleton.bones[1])
+        expect(merged.getAttribute('skinIndex').getX(3)).toBe(0)
+      })
+
+      it('Uint8Array 同士でも、統合後のボーン番号が 255 を超えて桁あふれしない', () => {
+        const mesh1 = createSkinnedTriangle(Uint8Array, 200)
+        const mesh2 = createSkinnedTriangle(Uint8Array, 200)
+
+        const result = mergeGeometriesWithSlotAttribute(
+          [mesh1, mesh2],
+          new Map<Mesh, number>([
+            [mesh1, 0],
+            [mesh2, 1],
+          ]),
+          'mtoonMaterialSlot',
+        )
+
+        const [merged] = result._unsafeUnwrap()
+        expect(merged.getAttribute('skinIndex').getX(3)).toBe(399)
+        expect(getFirstJointBone(merged, 3)).toBe(mesh2.skeleton.bones[199])
+      })
+    })
   })
 })
