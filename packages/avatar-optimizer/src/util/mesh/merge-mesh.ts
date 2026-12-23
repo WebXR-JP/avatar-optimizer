@@ -105,6 +105,34 @@ function findReferenceAttribute(
 }
 
 /**
+ * skinIndex 属性の配列を Uint16Array に揃える（ジオメトリを直接書き換える）
+ *
+ * mergeGeometries は配列型が全ジオメトリで一致していないと失敗するが、
+ * skinIndex の配列型は次の理由でメッシュごとに食い違うことがある。
+ * - WebGPURenderer は描画したメッシュの Uint8Array / Uint16Array を
+ *   Uint32Array に差し替える（カリングされたメッシュは元の型のまま残る）
+ * - メッシュ簡略化は、頂点を削減したメッシュだけを Uint16Array で作り直す
+ * - glTF の JOINTS_0 は UNSIGNED_BYTE と UNSIGNED_SHORT のどちらでもよい
+ *
+ * 統合後のボーン番号は 255 を超えうるため、番号を振り直す前に呼び出すこと。
+ *
+ * @param geometry - 対象のジオメトリ
+ */
+function convertSkinIndexToUint16(geometry: BufferGeometry): void {
+  const attr = geometry.attributes.skinIndex
+  if (!attr || attr.array instanceof Uint16Array) return
+
+  const { count, itemSize } = attr
+  const array = new Uint16Array(count * itemSize)
+  for (let i = 0; i < count; i++) {
+    for (let j = 0; j < itemSize; j++) {
+      array[i * itemSize + j] = attr.getComponent(i, j)
+    }
+  }
+  geometry.setAttribute('skinIndex', new BufferAttribute(array, itemSize))
+}
+
+/**
  * ジオメトリを結合してスロット属性を追加
  *
  * BufferGeometryUtils.mergeBufferGeometriesを使用して複数のジオメトリを
@@ -242,6 +270,7 @@ export function mergeGeometriesWithSlotAttribute(
     })
     const vertexCount = transformedGeometry.attributes.position?.count ?? 0
     if (vertexCount === 0) continue
+    convertSkinIndexToUint16(transformedGeometry)
 
     // SkinnedMeshの場合はbindMatrixとIBM補正を適用して、頂点を正準なモデル空間に変換
     if (mesh instanceof SkinnedMesh) {
