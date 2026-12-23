@@ -255,8 +255,11 @@ export const MTOON_TEXTURE_SLOT_COLOR_SPACES: Record<
 
 /**
  * テクスチャスロット名をキーにしたアトラス画像マップの型
+ *
+ * アトラスが不要なスロットのキーは無い。
+ * 絵柄が同じになるスロット同士は同じ Texture を共有する
  */
-export type AtlasImageMap = Record<MToonTextureSlot, Texture>
+export type AtlasImageMap = Partial<Record<MToonTextureSlot, Texture>>
 
 /**
  * テクスチャ組み合わせパターン
