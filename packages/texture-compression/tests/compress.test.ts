@@ -251,6 +251,39 @@ describe('texture-compression', () => {
       }
     })
 
+    it('オプションに undefined を渡しても、省略時と同じ既定値で圧縮される', async () => {
+      const width = 64
+      const height = 64
+      const imageData = new Uint8Array(width * height * 4)
+      for (let i = 0; i < width * height; i++) {
+        imageData[i * 4] = i % width
+        imageData[i * 4 + 1] = Math.floor(i / width)
+        imageData[i * 4 + 2] = 128
+        imageData[i * 4 + 3] = 255
+      }
+
+      const omitted = await compressToKtx2(imageData, width, height)
+      const explicitUndefined = await compressToKtx2(imageData, width, height, {
+        quality: undefined,
+        compressionLevel: undefined,
+        generateMipmaps: undefined,
+        supercompression: undefined,
+        srgb: undefined,
+      })
+
+      expect(omitted.isOk()).toBe(true)
+      expect(explicitUndefined.isOk()).toBe(true)
+      if (omitted.isErr() || explicitUndefined.isErr()) return
+
+      expect(explicitUndefined.value.data).toEqual(omitted.value.data)
+
+      // KTX2 ヘッダー: levelCount は 40、supercompressionScheme は 44 バイト目
+      const { data } = explicitUndefined.value
+      const header = new DataView(data.buffer, data.byteOffset, data.byteLength)
+      expect(header.getUint32(40, true)).toBeGreaterThan(1)
+      expect(header.getUint32(44, true)).toBe(2) // Zstandard
+    })
+
     it('4096x4096（同梱 WASM の旧上限 6,291,456 ピクセル超）をミップマップ付きで圧縮できる', async () => {
       // 単色ならエンコードは一瞬で終わるので、サイズ上限の回帰確認だけに使う
       const size = 4096

@@ -78,7 +78,7 @@ import { optimizeModel, exportVRM, UastcQuality } from '@webxr-jp/avatar-optimiz
 
 const result = await optimizeModel(vrm, {
   textureCompression: {
-    quality: UastcQuality.Default,  // 品質レベル (0-4)
+    quality: UastcQuality.Fastest,  // 品質レベル (0-4)。上げるほど圧縮に時間がかかる
     compressionLevel: 3,            // 圧縮レベル (0-5)
     generateMipmaps: false,         // ミップマップ生成
     supercompression: true,         // Zstandard 超圧縮
@@ -156,7 +156,7 @@ VRM をバイナリとしてエクスポートします。
 
 | パラメータ | 型 | デフォルト | 説明 |
 |-----------|-----|------------|------|
-| `quality` | `UastcQuality` | `2` (Default) | UASTC 品質レベル (0=Fastest, 4=VerySlow) |
+| `quality` | `UastcQuality` | `0` (Fastest) | UASTC 品質レベル (0=Fastest, 4=VerySlow)。上げるほど圧縮に時間がかかる |
 | `compressionLevel` | `number` | `3` | 圧縮レベル (0-5) |
 | `generateMipmaps` | `boolean` | `false` | ミップマップを生成するか |
 | `supercompression` | `boolean` | `true` | Zstandard 超圧縮を使用するか |

@@ -1,12 +1,24 @@
 import { MToonMaterial } from '@pixiv/three-vrm'
+import { okAsync } from 'neverthrow'
 import { DataTexture, Texture, Vector2 } from 'three'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   buildLayersForSlot,
   createSolidColorTexture,
+  generateAtlasImagesFromPatterns,
   SLOT_DEFAULT_FILL,
 } from '../../src/process/gen-atlas'
-import type { MToonTextureSlot, PatternMaterialMapping } from '../../src/types'
+import type {
+  AtlasGenerationOptions,
+  MToonTextureSlot,
+  PatternMaterialMapping,
+} from '../../src/types'
+import { composeImagesToAtlas } from '../../src/util/texture/composite'
+
+// 合成そのものは GPU が必要なので、呼び出しのたびに新しい Texture を返すだけにする
+vi.mock('../../src/util/texture/composite', () => ({
+  composeImagesToAtlas: vi.fn(() => okAsync(new Texture())),
+}))
 
 /**
  * テスト用のPatternMaterialMappingを作成するヘルパー
@@ -153,6 +165,136 @@ describe('gen-atlas', () => {
 
       expect(layers).toHaveLength(1)
       expect(layers[0].image).toBe(tex)
+    })
+  })
+
+  describe('generateAtlasImagesFromPatterns', () => {
+    beforeEach(() => {
+      vi.mocked(composeImagesToAtlas).mockClear()
+    })
+
+    function createTexture(image: object = { width: 512, height: 512 }) {
+      const texture = new Texture()
+      texture.image = image
+      return texture
+    }
+
+    /** マテリアルごとに別パターンとしてアトラスを生成する */
+    async function generate(
+      materials: MToonMaterial[],
+      options?: AtlasGenerationOptions,
+    ) {
+      const result = await generateAtlasImagesFromPatterns(
+        materials,
+        materials.map((_, i) => createMapping([i])),
+        materials.map((_, i) =>
+          createPlacement(i / materials.length, 0, 1 / materials.length, 1),
+        ),
+        options,
+      )
+      return result._unsafeUnwrap()
+    }
+
+    it('どのマテリアルもテクスチャを持たないスロットは合成しない', async () => {
+      const mat = new MToonMaterial()
+      mat.map = createTexture()
+
+      const atlasMap = await generate([mat])
+
+      expect(Object.keys(atlasMap)).toEqual(['map'])
+      expect(composeImagesToAtlas).toHaveBeenCalledTimes(1)
+    })
+
+    it('一部のマテリアルだけがテクスチャを持つスロットは合成する', async () => {
+      const matWithNormal = new MToonMaterial()
+      matWithNormal.normalMap = createTexture()
+
+      const atlasMap = await generate([matWithNormal, new MToonMaterial()])
+
+      expect(Object.keys(atlasMap)).toEqual(['normalMap'])
+    })
+
+    it('アトラスマテリアルが参照しない matcap と輪郭線マスクは合成しない', async () => {
+      const mat = new MToonMaterial()
+      mat.map = createTexture()
+      mat.matcapTexture = createTexture()
+      mat.outlineWidthMultiplyTexture = createTexture()
+
+      const atlasMap = await generate([mat])
+
+      expect(Object.keys(atlasMap)).toEqual(['map'])
+    })
+
+    it('全パターンで同じ画像を使うスロット同士は 1 枚のアトラスを共有する', async () => {
+      const image = { width: 512, height: 512 }
+      const mat = new MToonMaterial()
+      mat.map = createTexture(image)
+      mat.shadeMultiplyTexture = createTexture(image)
+      // map も影色も持たないマテリアルは、どちらも白で埋まるので共有を妨げない
+      const matWithoutTexture = new MToonMaterial()
+
+      const atlasMap = await generate([mat, matWithoutTexture])
+
+      expect(atlasMap.map).toBeDefined()
+      expect(atlasMap.shadeMultiplyTexture).toBe(atlasMap.map)
+      expect(composeImagesToAtlas).toHaveBeenCalledTimes(1)
+    })
+
+    it('1 つでも絵柄が違うパターンがあれば共有しない', async () => {
+      const image = { width: 512, height: 512 }
+      const same = new MToonMaterial()
+      same.map = createTexture(image)
+      same.shadeMultiplyTexture = createTexture(image)
+      const different = new MToonMaterial()
+      different.map = createTexture()
+      different.shadeMultiplyTexture = createTexture()
+
+      const atlasMap = await generate([same, different])
+
+      expect(atlasMap.shadeMultiplyTexture).toBeDefined()
+      expect(atlasMap.shadeMultiplyTexture).not.toBe(atlasMap.map)
+    })
+
+    it('片方だけテクスチャが無いパターンがあれば共有しない', async () => {
+      const image = { width: 512, height: 512 }
+      const both = new MToonMaterial()
+      both.map = createTexture(image)
+      both.shadeMultiplyTexture = createTexture(image)
+      const mapOnly = new MToonMaterial()
+      mapOnly.map = createTexture()
+
+      const atlasMap = await generate([both, mapOnly])
+
+      expect(atlasMap.shadeMultiplyTexture).not.toBe(atlasMap.map)
+    })
+
+    it('同じ画像でも参照のしかた（UV 変換）が違えば共有しない', async () => {
+      const image = { width: 512, height: 512 }
+      const mat = new MToonMaterial()
+      mat.map = createTexture(image)
+      mat.shadeMultiplyTexture = createTexture(image)
+      mat.shadeMultiplyTexture.offset.set(0.5, 0)
+
+      const atlasMap = await generate([mat])
+
+      expect(atlasMap.shadeMultiplyTexture).not.toBe(atlasMap.map)
+    })
+
+    it('同じ画像でも解像度やカラースペースが違うスロットとは共有しない', async () => {
+      const image = { width: 512, height: 512 }
+      const mat = new MToonMaterial()
+      mat.map = createTexture(image)
+      mat.shadeMultiplyTexture = createTexture(image)
+      mat.normalMap = createTexture(image)
+
+      const atlasMap = await generate([mat], {
+        defaultResolution: 1024,
+        slotResolutions: { shadeMultiplyTexture: 512 },
+      })
+
+      expect(atlasMap.shadeMultiplyTexture).not.toBe(atlasMap.map)
+      expect(atlasMap.normalMap).not.toBe(atlasMap.map)
+      expect(composeImagesToAtlas).toHaveBeenCalledTimes(3)
     })
   })
 
