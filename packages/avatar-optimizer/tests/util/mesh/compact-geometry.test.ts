@@ -5,7 +5,10 @@ import {
   InterleavedBufferAttribute,
 } from 'three'
 import { describe, expect, it } from 'vitest'
-import { compactIndexedGeometry } from '../../../src/util/mesh/compact-geometry'
+import {
+  compactIndexedGeometry,
+  countUnreferencedVertices,
+} from '../../../src/util/mesh/compact-geometry'
 
 describe('compactIndexedGeometry', () => {
   it('未使用頂点を除去し、属性とインデックスを正しくリマップする（正規化 Uint8 属性を含む）', () => {
@@ -357,5 +360,71 @@ describe('compactIndexedGeometry', () => {
     })
     expect(discarded.morphTargetsRelative).toBe(false)
     expect(Object.keys(discarded.morphAttributes)).toHaveLength(0)
+  })
+})
+
+describe('compactIndexedGeometry の preserveBounds', () => {
+  it('元の境界ボックスの隅を先頭の 2 頂点として残し、インデックスからは参照しない', () => {
+    const geometry = new BufferGeometry()
+    geometry.setAttribute(
+      'position',
+      new BufferAttribute(
+        new Float32Array([-5, 0, 1, 1, 2, 3, 2, 3, 4, 3, 2, 3, 0, 9, -7]),
+        3,
+      ),
+    )
+    geometry.setAttribute(
+      'uv',
+      new BufferAttribute(
+        new Float32Array([0.5, 0.6, 1, 1, 2, 2, 3, 3, 4, 4]),
+        2,
+      ),
+    )
+    geometry.morphAttributes.position = [
+      new BufferAttribute(new Float32Array(5 * 3).fill(1), 3),
+    ]
+    geometry.morphTargetsRelative = true
+    geometry.setIndex([1, 2, 3])
+
+    const compacted = compactIndexedGeometry(geometry, { preserveBounds: true })
+
+    expect(Array.from(compacted.getAttribute('position').array)).toEqual([
+      -5, 0, -7, 3, 9, 4, 1, 2, 3, 2, 3, 4, 3, 2, 3,
+    ])
+    // 隅の頂点はモーフで動かない
+    expect(Array.from(compacted.morphAttributes.position[0].array)).toEqual([
+      0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ])
+    // 位置とモーフ以外は元の頂点 0 の値
+    expect(compacted.getAttribute('uv').getX(0)).toBeCloseTo(0.5)
+    expect(compacted.getAttribute('uv').getY(1)).toBeCloseTo(0.6)
+    expect(Array.from(compacted.index!.array)).toEqual([2, 3, 4])
+  })
+})
+
+describe('countUnreferencedVertices', () => {
+  function createGeometry(indices: number[] | null): BufferGeometry {
+    const geometry = new BufferGeometry()
+    geometry.setAttribute(
+      'position',
+      new BufferAttribute(new Float32Array(4 * 3), 3),
+    )
+    if (indices) {
+      geometry.setIndex(new BufferAttribute(new Uint16Array(indices), 1))
+    }
+    return geometry
+  }
+
+  it('インデックスから参照されない頂点の数を返す', () => {
+    expect(countUnreferencedVertices(createGeometry([0, 1, 0]))).toBe(2)
+    expect(countUnreferencedVertices(createGeometry([0, 1, 2, 2, 1, 3]))).toBe(
+      0,
+    )
+  })
+
+  it('インデックスが無い・空・範囲外を含む場合は 0 を返す', () => {
+    expect(countUnreferencedVertices(createGeometry(null))).toBe(0)
+    expect(countUnreferencedVertices(createGeometry([]))).toBe(0)
+    expect(countUnreferencedVertices(createGeometry([0, 1, 99]))).toBe(0)
   })
 })

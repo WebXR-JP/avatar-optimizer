@@ -10,6 +10,9 @@ import {
 
 /**
  * メッシュごとの有効なモーフ差分ベクトル合計を計算する
+ *
+ * optimizeModel はインデックスから参照されない頂点を取り除く（残る頂点の順序は変わらない）ため、
+ * 参照される頂点だけを頂点番号順に並べ、最適化の前後で比べられるようにする
  */
 function captureExpressionMorphState(vrm: VRM): Map<string, Float32Array> {
   const result = new Map<string, Float32Array>()
@@ -20,8 +23,10 @@ function captureExpressionMorphState(vrm: VRM): Map<string, Float32Array> {
     const posTargets = obj.geometry.morphAttributes.position
     if (!influences || !posTargets || posTargets.length === 0) return
 
-    const vertexCount = obj.geometry.getAttribute('position').count
-    const accum = new Float32Array(vertexCount * 3)
+    const usedVertices = [...new Set(obj.geometry.index!.array)].sort(
+      (a, b) => a - b,
+    )
+    const accum = new Float32Array(usedVertices.length * 3)
     let hasNonZero = false
 
     for (let ti = 0; ti < posTargets.length; ti++) {
@@ -29,11 +34,11 @@ function captureExpressionMorphState(vrm: VRM): Map<string, Float32Array> {
       if (weight === 0) continue
       hasNonZero = true
       const attr = posTargets[ti]
-      for (let vi = 0; vi < vertexCount; vi++) {
-        accum[vi * 3 + 0] += weight * attr.getX(vi)
-        accum[vi * 3 + 1] += weight * attr.getY(vi)
-        accum[vi * 3 + 2] += weight * attr.getZ(vi)
-      }
+      usedVertices.forEach((vi, i) => {
+        accum[i * 3 + 0] += weight * attr.getX(vi)
+        accum[i * 3 + 1] += weight * attr.getY(vi)
+        accum[i * 3 + 2] += weight * attr.getZ(vi)
+      })
     }
 
     if (hasNonZero) {
