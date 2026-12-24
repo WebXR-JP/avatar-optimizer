@@ -5,6 +5,7 @@ import {
   Matrix4,
   Mesh,
   Object3D,
+  Quaternion,
   Skeleton,
   SkinnedMesh,
   Vector3,
@@ -19,6 +20,11 @@ import {
   recordBoneWorldPositions,
   rotateBonePositions,
 } from '../../src/util/skeleton'
+import {
+  computeSkinnedVertices,
+  createPosedSkeleton,
+  createWeightedGeometry,
+} from './helpers/posed-skin'
 
 /**
  * 簡単なSkinnedMeshを作成するヘルパー
@@ -1027,6 +1033,161 @@ describe('skeleton-migration', () => {
         expect(v.x).toBeCloseTo(expected.x, 5)
         expect(v.y).toBeCloseTo(expected.y, 5)
         expect(v.z).toBeCloseTo(expected.z, 5)
+      })
+    })
+  })
+
+  describe('初期姿勢が IBM の基準姿勢と食い違うメッシュ', () => {
+    /** 位置・法線のモーフを 2 つ持つ、顔に見立てたジオメトリ */
+    const createFaceGeometry = (): BufferGeometry => {
+      const geometry = createWeightedGeometry(0)
+      const { count } = geometry.getAttribute('position')
+      const delta = (seed: number) =>
+        new BufferAttribute(
+          Float32Array.from(
+            { length: count * 3 },
+            (_, i) => Math.sin(i * 1.7 + seed) * 0.1,
+          ),
+          3,
+        )
+      geometry.morphAttributes.position = [delta(0), delta(1)]
+      geometry.morphAttributes.normal = [delta(2), delta(3)]
+      geometry.morphTargetsRelative = true
+      return geometry
+    }
+    const influences = [0.7, 0.4]
+
+    /** 移行後の描画が、移行前の描画を Y180 回転したものと一致することを確かめる */
+    const expectRotatedSkinning = (
+      mesh: SkinnedMesh,
+      before: ReturnType<typeof computeSkinnedVertices>,
+      weights: number[],
+    ) => {
+      const rotationY180 = new Matrix4().makeRotationY(Math.PI)
+      const after = computeSkinnedVertices(
+        mesh.geometry,
+        mesh.skeleton,
+        mesh.bindMatrix,
+        weights,
+      )
+      expect(after).toHaveLength(before.length)
+      after.forEach((vertex, i) => {
+        const position = before[i].position.clone().applyMatrix4(rotationY180)
+        const normal = before[i].normal.clone().applyMatrix4(rotationY180)
+        expect(vertex.position.distanceTo(position)).toBeLessThan(1e-6)
+        expect(vertex.normal.distanceTo(normal)).toBeLessThan(1e-6)
+      })
+    }
+
+    it.each([
+      { name: 'bindMatrix が identity', bindMatrix: new Matrix4() },
+      {
+        name: 'bindMatrix に置き場所がある',
+        bindMatrix: new Matrix4().makeRotationY(0.5).setPosition(0.1, 0.2, 0.3),
+      },
+    ])(
+      'モーフを含めて保存時の姿勢を保ったまま移行する: $name',
+      ({ bindMatrix }) => {
+        const { root, skeleton } = createPosedSkeleton()
+        const mesh = new SkinnedMesh(createFaceGeometry())
+        mesh.bind(skeleton, bindMatrix)
+        const rootNode = new Object3D()
+        rootNode.add(root, mesh)
+        rootNode.updateMatrixWorld(true)
+
+        const [neutral, morphed] = [[0, 0], influences].map((weights) =>
+          computeSkinnedVertices(
+            mesh.geometry,
+            mesh.skeleton,
+            mesh.bindMatrix,
+            weights,
+          ),
+        )
+
+        const result = migrateSkeletonVRM0ToVRM1(rootNode)
+        expect(result.isOk()).toBe(true)
+        rootNode.updateMatrixWorld(true)
+
+        // Humanoid Bone の回転は identity になっている（VRM 1.0 仕様）
+        for (const bone of mesh.skeleton.bones) {
+          expect(bone.quaternion.angleTo(new Quaternion())).toBeCloseTo(0)
+        }
+        expectRotatedSkinning(mesh, neutral, [0, 0])
+        expectRotatedSkinning(mesh, morphed, influences)
+      },
+    )
+
+    it('頂点バッファの共有を保ち、元の属性と他のメッシュを変えない', () => {
+      const { root, skeleton } = createPosedSkeleton()
+      const source = createFaceGeometry()
+      // GLTFLoader と同じく、プリミティブごとの別ジオメトリが同じ属性を指す
+      const createPrimitive = (indices: number[]): BufferGeometry => {
+        const geometry = new BufferGeometry()
+        for (const [name, attribute] of Object.entries(source.attributes)) {
+          geometry.setAttribute(name, attribute)
+        }
+        geometry.morphAttributes.position = [
+          ...source.morphAttributes.position!,
+        ]
+        geometry.morphAttributes.normal = [...source.morphAttributes.normal!]
+        geometry.morphTargetsRelative = true
+        geometry.setIndex(indices)
+        return geometry
+      }
+      const primitives = [
+        new SkinnedMesh(createPrimitive([0, 1, 2])),
+        new SkinnedMesh(createPrimitive([3, 4, 5])),
+      ]
+      primitives.forEach((mesh) => mesh.bind(skeleton, new Matrix4()))
+      // 同じ属性を、補正が一様な別のスキンから使うメッシュ
+      const uniformMesh = new SkinnedMesh(createPrimitive([0, 2, 4]))
+      uniformMesh.bind(
+        new Skeleton(
+          skeleton.bones,
+          skeleton.bones.map((bone) => bone.matrixWorld.clone().invert()),
+        ),
+        new Matrix4(),
+      )
+
+      const meshes = [...primitives, uniformMesh]
+      const rootNode = new Object3D()
+      rootNode.add(root, ...meshes)
+      rootNode.updateMatrixWorld(true)
+      const before = meshes.map((mesh) =>
+        computeSkinnedVertices(
+          mesh.geometry,
+          mesh.skeleton,
+          mesh.bindMatrix,
+          influences,
+        ),
+      )
+      const sourceAttributes = [
+        ...Object.values(source.attributes),
+        ...source.morphAttributes.position!,
+        ...source.morphAttributes.normal!,
+      ]
+      const sourceValues = sourceAttributes.map((a) => Array.from(a.array))
+
+      const result = migrateSkeletonVRM0ToVRM1(rootNode)
+      expect(result.isOk()).toBe(true)
+      rootNode.updateMatrixWorld(true)
+
+      meshes.forEach((mesh, i) =>
+        expectRotatedSkinning(mesh, before[i], influences),
+      )
+      const [a, b] = primitives.map((mesh) => mesh.geometry)
+      for (const name of ['position', 'normal', 'skinIndex', 'skinWeight']) {
+        expect(a.getAttribute(name)).toBe(b.getAttribute(name))
+      }
+      for (const name of ['position', 'normal'] as const) {
+        a.morphAttributes[name]!.forEach((attribute, i) => {
+          expect(attribute).toBe(b.morphAttributes[name]![i])
+        })
+      }
+      expect(Array.from(a.index!.array)).toEqual([0, 1, 2])
+      expect(Array.from(b.index!.array)).toEqual([3, 4, 5])
+      sourceAttributes.forEach((attribute, i) => {
+        expect(Array.from(attribute.array)).toEqual(sourceValues[i])
       })
     })
   })

@@ -13,6 +13,12 @@ import {
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { OptimizationError } from '../../types'
 import { compactIndexedGeometry } from './compact-geometry'
+import {
+  bakeJointMatrices,
+  computeJointCompensations,
+  isUniformCompensation,
+  matrixNearlyEquals,
+} from './joint-compensation'
 
 /**
  * ジオメトリの属性を正規化し、マージ可能な状態にする
@@ -154,7 +160,7 @@ export function mergeGeometriesWithSlotAttribute(
   // 各SkinnedMeshは使用するボーンのみを持つため、全体を収集する必要がある
   //
   // 統合先の空間は「正準なモデル空間」に統一する:
-  // - 統合スケルトンのIBM = ボーンの現在のワールド行列の逆（バインドポーズ前提）
+  // - 統合スケルトンのIBM = ボーンの現在のワールド行列の逆（現在の姿勢がバインドポーズになる）
   // - 統合メッシュのbindMatrix = identity
   // - 各メッシュの頂点には「正準IBMと元IBMの差分」を補正行列として適用する
   //
@@ -168,18 +174,12 @@ export function mergeGeometriesWithSlotAttribute(
   let firstSkinnedMesh: SkinnedMesh | null = null
 
   // メッシュごとのIBM補正行列
-  // compensation = boneWorld * thisIBM（最初のジョイントで検出）
+  // compensation = boneWorld * thisIBM
   // IBMにノードtranslationが焼き込まれている場合、この値がそのtranslationになる
   const meshIBMCompensation = new Map<SkinnedMesh, Matrix4>()
-  const EPSILON = 1e-6
-
-  /** 2つの行列がepsilon許容で等しいか */
-  const matrixNearlyEquals = (a: Matrix4, b: Matrix4): boolean => {
-    for (let i = 0; i < 16; i++) {
-      if (Math.abs(a.elements[i] - b.elements[i]) > EPSILON) return false
-    }
-    return true
-  }
+  // 補正がジョイント間で一致しないメッシュの、ジョイントごとの補正行列
+  // 保存時の初期姿勢がIBMの基準姿勢と違うボーン（曲げた親指など）を持つモデルが該当する
+  const meshJointCompensations = new Map<SkinnedMesh, Array<Matrix4 | null>>()
   const identity = new Matrix4()
 
   for (const { mesh } of validMeshes) {
@@ -187,31 +187,13 @@ export function mergeGeometriesWithSlotAttribute(
       if (!firstSkinnedMesh) firstSkinnedMesh = mesh
 
       // 正準IBMとのずれを各ジョイントから計算する
-      // UniVRM出力ではメッシュ内の全ジョイントで同一のずれになるため、
-      // 最初のジョイントの補正を採用し、2つ目で同一性を検証する
-      let compensation: Matrix4 | null = null
-      for (let idx = 0; idx < mesh.skeleton.bones.length; idx++) {
-        const bone = mesh.skeleton.bones[idx]
-        const thisIBM = mesh.skeleton.boneInverses[idx]
-        if (!thisIBM) continue
-        // 祖先を含めてワールド行列を最新化する
-        // （updateMatrixWorld(true)は子方向のみで祖先を再計算しない）
-        bone.updateWorldMatrix(true, false)
-        const thisCompensation = bone.matrixWorld.clone().multiply(thisIBM)
-        if (!compensation) {
-          compensation = thisCompensation
-          continue
-        }
-        // 2つ目のジョイントで補正の同一性を検証
-        if (!matrixNearlyEquals(compensation, thisCompensation)) {
-          console.warn(
-            `mergeGeometriesWithSlotAttribute: メッシュ "${mesh.name}" のIBM補正が` +
-              'ジョイント間で一致しません。バインドポーズでない状態で呼ばれたか、' +
-              '非一様なIBMを持つモデルです。最初のジョイントの補正を使用します。',
-          )
-        }
-        break
+      // UniVRM出力ではメッシュ内の全ジョイントで同一のずれになるため、1つの行列で済む
+      // 一致しないジョイントが1つでもあれば、頂点ごとに焼き込む
+      const jointCompensations = computeJointCompensations(mesh.skeleton)
+      if (!isUniformCompensation(jointCompensations)) {
+        meshJointCompensations.set(mesh, jointCompensations)
       }
+      const compensation = jointCompensations.find((m) => m !== null)
       if (compensation && !matrixNearlyEquals(compensation, identity)) {
         meshIBMCompensation.set(mesh, compensation)
       }
@@ -249,7 +231,15 @@ export function mergeGeometriesWithSlotAttribute(
       // IBM補正: IBMにノードtranslation等が焼き込まれているメッシュの頂点を
       // モデル空間の正しい位置へ移動する
       const ibmCompensation = meshIBMCompensation.get(mesh)
-      if (ibmCompensation) {
+      const jointCompensations = meshJointCompensations.get(mesh)
+      if (
+        jointCompensations &&
+        transformedGeometry.attributes.skinIndex &&
+        transformedGeometry.attributes.skinWeight
+      ) {
+        // skinIndexのリマッピング前に、元スケルトンのインデックスで焼き込む
+        bakeJointMatrices(transformedGeometry, jointCompensations)
+      } else if (ibmCompensation) {
         transformedGeometry.applyMatrix4(ibmCompensation)
       }
 
