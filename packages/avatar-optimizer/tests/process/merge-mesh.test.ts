@@ -3,6 +3,8 @@ import {
   Bone,
   BufferAttribute,
   BufferGeometry,
+  InterleavedBuffer,
+  InterleavedBufferAttribute,
   Matrix4,
   Mesh,
   Object3D,
@@ -797,6 +799,61 @@ describe('merge-mesh', () => {
             FirstArray,
           )
           expect(mesh1.geometry.getAttribute('skinIndex').getX(0)).toBe(1)
+        },
+      )
+
+      /** 全属性を InterleavedBufferAttribute（先頭に詰め物あり）に置き換える */
+      function interleaveAttributes(geometry: BufferGeometry): void {
+        const padding = 4
+        for (const name of Object.keys(geometry.attributes)) {
+          const attr = geometry.getAttribute(name)
+          const { count, itemSize } = attr
+          const stride = padding + itemSize
+          const ArrayType = attr.array.constructor as
+            | Uint8ArrayConstructor
+            | Uint16ArrayConstructor
+            | Float32ArrayConstructor
+          const interleaved = new InterleavedBufferAttribute(
+            new InterleavedBuffer(new ArrayType(count * stride), stride),
+            itemSize,
+            padding,
+          )
+          for (let i = 0; i < count; i++) {
+            for (let j = 0; j < itemSize; j++) {
+              interleaved.setComponent(i, j, attr.getComponent(i, j))
+            }
+          }
+          geometry.setAttribute(name, interleaved)
+        }
+      }
+
+      it.each([
+        ['UNSIGNED_BYTE → UNSIGNED_SHORT', Uint8Array, Uint16Array],
+        ['UNSIGNED_SHORT → UNSIGNED_BYTE', Uint16Array, Uint8Array],
+      ])(
+        'インターリーブされた skinIndex の型が混在していてもマージできる: %s',
+        (_label, FirstArray, SecondArray) => {
+          const mesh1 = createSkinnedTriangle(FirstArray, 2)
+          const mesh2 = createSkinnedTriangle(SecondArray, 3)
+          interleaveAttributes(mesh1.geometry)
+          interleaveAttributes(mesh2.geometry)
+
+          const result = mergeGeometriesWithSlotAttribute(
+            [mesh1, mesh2],
+            new Map<Mesh, number>([
+              [mesh1, 0],
+              [mesh2, 1],
+            ]),
+            'mtoonMaterialSlot',
+          )
+
+          const [merged] = result._unsafeUnwrap()
+          expect(merged.getAttribute('skinIndex').array).toBeInstanceOf(
+            Uint16Array,
+          )
+          expect(merged.getAttribute('position').getX(4)).toBe(1)
+          expect(getFirstJointBone(merged, 0)).toBe(mesh1.skeleton.bones[1])
+          expect(getFirstJointBone(merged, 3)).toBe(mesh2.skeleton.bones[2])
         },
       )
 

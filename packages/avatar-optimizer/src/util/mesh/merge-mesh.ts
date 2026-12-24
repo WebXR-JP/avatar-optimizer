@@ -105,7 +105,7 @@ function findReferenceAttribute(
 }
 
 /**
- * skinIndex 属性の配列を Uint16Array に揃える（ジオメトリを直接書き換える）
+ * skinIndex 属性を Uint16Array の BufferAttribute に揃える（ジオメトリを直接書き換える）
  *
  * mergeGeometries は配列型が全ジオメトリで一致していないと失敗するが、
  * skinIndex の配列型は次の理由でメッシュごとに食い違うことがある。
@@ -120,7 +120,12 @@ function findReferenceAttribute(
  */
 function convertSkinIndexToUint16(geometry: BufferGeometry): void {
   const attr = geometry.attributes.skinIndex
-  if (!attr || attr.array instanceof Uint16Array) return
+  if (!attr) return
+  // InterleavedBufferAttribute は配列が Uint16Array でも、gpuType を持たないため
+  // 変換後の BufferAttribute とはマージできない。通常の BufferAttribute へ展開する
+  if (attr instanceof BufferAttribute && attr.array instanceof Uint16Array) {
+    return
+  }
 
   const { count, itemSize } = attr
   const array = new Uint16Array(count * itemSize)
