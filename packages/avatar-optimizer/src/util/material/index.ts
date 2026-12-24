@@ -13,6 +13,12 @@ import {
   MToonLikeMaterial,
   OptimizationError,
 } from '../../types'
+import type {
+  MaterialInfo,
+  MaterialInfoGroup,
+  MeshGroupKey,
+  RenderMode,
+} from './types'
 
 // マテリアル結合のエクスポート
 export { combineMToonMaterials } from './combine'
@@ -53,13 +59,94 @@ export function isDoubleSidedMaterial(material: MToonLikeMaterial): boolean {
 }
 
 /**
- * レンダーモードと両面表示から、統合メッシュのグループのキーを作る
+ * レンダーモードの処理順序（描画順に影響）
+ * three-vrm と同じく、深度書き込みありの半透明を深度書き込みなしより先に描く
  */
-export function getMeshGroupKey(
-  renderMode: import('./types').RenderMode,
+const RENDER_MODE_ORDER: readonly RenderMode[] = [
+  'opaque',
+  'alphaTest',
+  'transparentZWrite',
+  'transparent',
+]
+
+/**
+ * 統合メッシュのグループのキーを作る
+ *
+ * @param matcapIndex - 同じレンダーモード・両面表示の中で何種類目のマットキャップか（0 始まり）
+ */
+function getMeshGroupKey(
+  renderMode: RenderMode,
   doubleSided: boolean,
-): import('./types').MeshGroupKey {
-  return doubleSided ? `${renderMode}_doubleSided` : renderMode
+  matcapIndex: number,
+): MeshGroupKey {
+  const key = doubleSided ? (`${renderMode}_doubleSided` as const) : renderMode
+  return matcapIndex === 0 ? key : `${key}_matcap${matcapIndex + 1}`
+}
+
+/**
+ * マテリアルをマットキャップの種類ごとに分ける
+ *
+ * マットキャップは球面 UV で参照するためアトラス化できず、統合マテリアルに 1 枚しか持てない。
+ * 持たないマテリアルはどのグループにも入れられる（パラメータの matcapColor が黒になる）ので、
+ * ドローコールを増やさず、半透明の描画順も変わりにくいよう直前のマテリアルと同じグループに入れる
+ */
+function groupByMatcap(
+  materialInfos: MaterialInfo[],
+): Array<Pick<MaterialInfoGroup, 'matcapTexture' | 'materialInfos'>> {
+  const groups: Array<
+    Pick<MaterialInfoGroup, 'matcapTexture' | 'materialInfos'>
+  > = []
+  let current: (typeof groups)[number] | undefined
+
+  for (const info of materialInfos) {
+    const matcap = info.material.matcapTexture ?? null
+    if (matcap) {
+      // Texture が別でも画像（Source）が同じなら同じ種類として扱う。
+      // まだマットキャップの決まっていないグループがあれば、そこに入れる
+      current = groups.find(
+        ({ matcapTexture }) =>
+          !matcapTexture || matcapTexture.source === matcap.source,
+      )
+    }
+    if (!current) {
+      current = { matcapTexture: null, materialInfos: [] }
+      groups.push(current)
+    }
+    current.matcapTexture ??= matcap
+    current.materialInfos.push(info)
+  }
+
+  return groups
+}
+
+/**
+ * マテリアルを、1 つの統合メッシュにまとめられるグループに分ける
+ *
+ * レンダーモード・両面表示・マットキャップは統合マテリアルに 1 つしか持てないため、
+ * これらが異なるマテリアルは別のグループにする
+ *
+ * @param materialInfos - マテリアル情報の配列
+ * @returns 描画順に並べたグループの配列（空のグループは含まない）
+ */
+export function groupMaterialInfos(
+  materialInfos: MaterialInfo[],
+): MaterialInfoGroup[] {
+  return RENDER_MODE_ORDER.flatMap((renderMode) =>
+    [false, true].flatMap((doubleSided) =>
+      groupByMatcap(
+        materialInfos.filter(
+          (info) =>
+            info.renderMode === renderMode &&
+            isDoubleSidedMaterial(info.material) === doubleSided,
+        ),
+      ).map((group, matcapIndex) => ({
+        ...group,
+        key: getMeshGroupKey(renderMode, doubleSided, matcapIndex),
+        renderMode,
+        doubleSided,
+      })),
+    ),
+  )
 }
 
 /**
@@ -95,7 +182,7 @@ export function assignAtlasTexturesToMaterial(
     material.shadeMultiplyTexture = atlasMap.shadeMultiplyTexture
   if (atlasMap.shadingShiftTexture)
     material.shadingShiftTexture = atlasMap.shadingShiftTexture
-  // MatCapはUV非依存なのでスキップ
+  // MatCapはUV非依存なのでスキップ（統合時に元のテクスチャをそのまま使う）
   if (atlasMap.rimMultiplyTexture)
     material.rimMultiplyTexture = atlasMap.rimMultiplyTexture
   if (atlasMap.outlineWidthMultiplyTexture)

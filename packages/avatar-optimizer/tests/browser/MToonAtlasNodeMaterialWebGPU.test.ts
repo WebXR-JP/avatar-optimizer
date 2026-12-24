@@ -3,7 +3,7 @@
  *
  * 通常の `pnpm test`（vitest.config.ts）では WebGL2 フォールバック（forceWebGL: true）、
  * `pnpm test:webgpu`（vitest.webgpu.config.ts）ではネイティブ WebGPU（非フォールバック）で
- * 同一の全 7 ケースを実行し、各バックエンドが意図通り使われていることも明示検証する。
+ * 同一の全ケースを実行し、各バックエンドが意図通り使われていることも明示検証する。
  *
  * ピクセル検証は SwapChain 破棄タイミングの影響を避けるため RenderTarget +
  * `readRenderTargetPixelsAsync()` で直接読み出す。
@@ -25,6 +25,7 @@ import { describe, expect, it } from 'vitest'
 import { optimizeModel } from '../../src/avatar-optimizer'
 import { exportVRM, loadVRM } from '../../src/io'
 import {
+  createCombinedMatcapQuads,
   createMultiSlotParameterData,
   createParameterData,
   createSingleSlotQuadGeometry,
@@ -32,6 +33,7 @@ import {
   createTwoSlotQuadGeometry,
   expectPixelMatchesRgb,
   GRID_PALETTE,
+  MATCAP_COMBINE_CASES,
 } from './helpers/atlas-rendering'
 
 /**
@@ -311,6 +313,39 @@ describe(`MToonAtlasNodeMaterial with WebGPURenderer (${BACKEND_LABEL})`, () => 
       dispose()
     }
   })
+
+  it.each(MATCAP_COMBINE_CASES)(
+    '統合後もマットキャップが元のマテリアルにだけ描画される（$label）',
+    async ({ matcaps }) => {
+      const { renderer, target, dispose } = await createVerifiedRenderer(96, 32)
+
+      try {
+        const scene = new Scene()
+        const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
+        camera.position.z = 2
+        const light = new DirectionalLight(0xffffff, Math.PI)
+        light.position.set(0, 0, 1)
+        scene.add(
+          light,
+          ...createCombinedMatcapQuads(matcaps, () => new MToonNodeMaterial(), {
+            materialType: MToonAtlasNodeMaterial,
+          }),
+        )
+        const pixels = await renderAndReadPixels(
+          renderer,
+          target,
+          scene,
+          camera,
+        )
+
+        matcaps.forEach((rgb, i) => {
+          expectPixelMatchesRgb(pixels.at(16 + 32 * i, 16), rgb ?? [0, 0, 0])
+        })
+      } finally {
+        dispose()
+      }
+    },
+  )
 
   it('アウトライン（頂点 + フラグメント両ステージからの UBO 参照）を描画できる', async () => {
     const { renderer, target, dispose } = await createVerifiedRenderer(64, 64)

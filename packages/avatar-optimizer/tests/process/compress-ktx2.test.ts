@@ -285,6 +285,30 @@ describe('compress-ktx2', () => {
     ])
   })
 
+  it('代表以外のマテリアルだけが持つマットキャップも圧縮する', async () => {
+    const createInfo = (matcapTexture: Texture | null): MaterialInfo => {
+      const material = new MToonMaterial()
+      material.matcapTexture = matcapTexture
+      return {
+        material,
+        meshes: [],
+        hasOutline: false,
+        outlineWidthMode: 'none',
+        renderMode: 'opaque',
+      }
+    }
+    const matcap = createSolidDataTexture('matcap')
+
+    const result = await compressAtlasTexturesToKtx2(
+      [createInfo(null), createInfo(matcap)],
+      createMinimalAtlasMap(createSolidDataTexture('atlas')),
+      { compression: { supercompression: true }, ktx2Loader: null },
+    )
+
+    expect(result.isOk()).toBe(true)
+    expect(getKtx2Source(matcap)).toBeDefined()
+  })
+
   it('ktx2Transcode: false のときは KTX2Loader を解決しない', async () => {
     vi.mocked(resolveKtx2Loader).mockClear()
     const { vrm } = createSimpleVrmWithMToon()

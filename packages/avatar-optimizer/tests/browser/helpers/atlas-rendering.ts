@@ -6,8 +6,10 @@
 import {
   BufferAttribute,
   BufferGeometry,
+  Color,
   DataTexture,
   FloatType,
+  Mesh,
   NearestFilter,
   NoColorSpace,
   RGBAFormat,
@@ -15,6 +17,9 @@ import {
   UnsignedByteType,
 } from 'three'
 import { expect } from 'vitest'
+import type { MToonLikeMaterial } from '../../../src/types'
+import { combineMToonMaterials } from '../../../src/util/material/combine'
+import type { CombineMaterialOptions } from '../../../src/util/material/types'
 
 /** 複数体グリッドテスト用の判別しやすい 6 色パレット */
 export const GRID_PALETTE: readonly [number, number, number][] = [
@@ -370,4 +375,59 @@ export function expectPixelMatchesRgb(
       expect(pixel[c]).toBeLessThan(30)
     }
   }
+}
+
+type Rgb = [number, number, number]
+
+/**
+ * マットキャップの統合テストのケース
+ *
+ * `matcaps` は左から並べる 3 つのマテリアルのマットキャップの色（null は無し）。
+ * 本体色は黒なので、統合後もこの色がそのまま（null は黒で）描かれるのが正しい
+ */
+export const MATCAP_COMBINE_CASES: ReadonlyArray<{
+  label: string
+  matcaps: Array<Rgb | null>
+}> = [
+  { label: '代表以外だけが持つ', matcaps: [null, [1, 0, 0], null] },
+  { label: '代表だけが持つ', matcaps: [[1, 0, 0], null, null] },
+  { label: '異なる 2 種類がある', matcaps: [[1, 0, 0], [0, 1, 0], null] },
+]
+
+/**
+ * マットキャップの色だけが違う 3 枚の板を横に並べ、マテリアルを統合したメッシュを作る
+ *
+ * @param matcaps - 左の板から順に、マットキャップの色（null は無し）
+ * @param createMaterial - 元のマテリアルを作る関数
+ * @param options - 統合オプション
+ */
+export function createCombinedMatcapQuads(
+  matcaps: Array<Rgb | null>,
+  createMaterial: () => MToonLikeMaterial,
+  options?: CombineMaterialOptions,
+): Mesh[] {
+  const width = 2 / matcaps.length
+  const materialMeshes = new Map(
+    matcaps.map((rgb, i) => {
+      const material = createMaterial()
+      material.color = new Color(0, 0, 0)
+      material.shadeColorFactor = new Color(0, 0, 0)
+      if (rgb) {
+        const [r, g, b] = rgb.map((c) => c * 255)
+        material.matcapTexture = createSolidTexture(r, g, b)
+      }
+      const geometry = createSingleSlotQuadGeometry(
+        -1 + width * (i + 0.5),
+        0,
+        width,
+        2,
+        0,
+      )
+      geometry.deleteAttribute('mtoonMaterialSlot')
+      return [material, [new Mesh(geometry, material)]] as const
+    }),
+  )
+
+  const result = combineMToonMaterials(materialMeshes, options)
+  return [...result._unsafeUnwrap().groups.values()].map((group) => group.mesh!)
 }

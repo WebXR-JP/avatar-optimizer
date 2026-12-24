@@ -10,7 +10,8 @@
  * - transparentZWrite: 半透明・深度書き込みあり（transparent === true && depthWrite === true）
  * - transparent: 半透明・深度書き込みなし（transparent === true && depthWrite === false）
  *
- * 各レンダーモードはさらに両面表示（side === DoubleSide）かどうかで分ける。
+ * 各レンダーモードはさらに両面表示（side === DoubleSide）かどうかと、
+ * マットキャップの種類で分ける。
  */
 
 import type {
@@ -26,7 +27,7 @@ import {
   type MToonAtlasMaterialLike,
 } from '@webxr-jp/mtoon-atlas'
 import { err, ok, Result, safeTry } from 'neverthrow'
-import { BufferGeometry, DoubleSide, Mesh, SkinnedMesh } from 'three'
+import { BufferGeometry, DoubleSide, Mesh, SkinnedMesh, Texture } from 'three'
 import type { MToonLikeMaterial, OptimizationError } from '../../types'
 import { mergeGeometriesWithSlotAttribute } from '../mesh/merge-mesh'
 import {
@@ -35,15 +36,15 @@ import {
   packMaterialParameters,
 } from '../texture'
 import {
-  getMeshGroupKey,
   getRenderMode,
   getRenderOrderForMode,
-  isDoubleSidedMaterial,
+  groupMaterialInfos,
 } from './index'
 import type {
   CombinedMeshResult,
   CombineMaterialOptions,
   MaterialInfo,
+  MaterialInfoGroup,
   MaterialSlotInfo,
   MeshGroup,
   MeshGroupKey,
@@ -116,28 +117,6 @@ export function combineMToonMaterials(
 }
 
 /**
- * MaterialInfoをレンダーモード × 両面表示でグループ化
- */
-function groupMaterialInfoByGroupKey(
-  materialInfos: MaterialInfo[],
-): Map<MeshGroupKey, MaterialInfo[]> {
-  const groups = new Map<MeshGroupKey, MaterialInfo[]>()
-
-  for (const info of materialInfos) {
-    const key = getMeshGroupKey(
-      info.renderMode,
-      isDoubleSidedMaterial(info.material),
-    )
-    if (!groups.has(key)) {
-      groups.set(key, [])
-    }
-    groups.get(key)!.push(info)
-  }
-
-  return groups
-}
-
-/**
  * 単一グループの結合結果
  */
 interface SingleGroupResult {
@@ -166,13 +145,12 @@ function hasRenderableGeometry(mesh: Mesh): boolean {
  * 単一グループのマテリアル結合処理
  */
 function processSingleGroup(
-  materialInfos: MaterialInfo[],
+  group: MaterialInfoGroup,
   opts: Required<CombineMaterialOptions>,
   excludedMeshes: Set<Mesh> | undefined,
-  renderMode: RenderMode,
-  doubleSided: boolean,
 ): Result<SingleGroupResult, OptimizationError> {
   return safeTry(function* () {
+    const { key: groupKey, renderMode, doubleSided, materialInfos } = group
     const materials = materialInfos.map((info) => info.material)
 
     // 生パラメータ配列を生成（GLSL 版は DataTexture 化、TSL 版はそのまま UBO バッファへ）
@@ -219,6 +197,7 @@ function processSingleGroup(
     // MToonAtlasMaterial の作成（excludedMeshes 用にも必要なので先に作成）
     const atlasMaterial = yield* createMToonAtlasMaterial(
       materials[0],
+      group.matcapTexture,
       packedParameters,
       opts.slotAttributeName,
       renderMode,
@@ -226,7 +205,6 @@ function processSingleGroup(
     )
     // アウトラインはこの後 clone して isOutline で BackSide に切り替わる
     if (doubleSided) atlasMaterial.side = DoubleSide
-    const groupKey = getMeshGroupKey(renderMode, doubleSided)
 
     // マージ対象がない場合はマテリアルのみ返す（excludedMeshes専用グループ）
     if (meshesForMerge.length === 0) {
@@ -362,7 +340,7 @@ function createCombinedMesh(
 }
 
 /**
- * 内部実装: MaterialInfo配列を処理（レンダーモードごとにグループ化）
+ * 内部実装: MaterialInfo配列を処理（レンダーモード × 両面表示 × マットキャップでグループ化）
  */
 function combineMToonMaterialsInternal(
   materialInfos: MaterialInfo[],
@@ -372,9 +350,6 @@ function combineMToonMaterialsInternal(
   return safeTry(function* () {
     const opts = { ...DEFAULT_OPTIONS, ...options }
 
-    // レンダーモード × 両面表示でグループ化
-    const groupedInfos = groupMaterialInfoByGroupKey(materialInfos)
-
     // 各グループを処理
     const groups = new Map<MeshGroupKey, MeshGroup>()
     const materialSlotIndex = new Map<MToonLikeMaterial, MaterialSlotInfo>()
@@ -382,49 +357,28 @@ function combineMToonMaterialsInternal(
     let totalMeshCount = 0
     let totalMaterialCount = 0
 
-    // レンダーモードの処理順序（描画順に影響）
-    // three-vrm と同じく、深度書き込みありの半透明を深度書き込みなしより先に描く
-    const renderModeOrder: RenderMode[] = [
-      'opaque',
-      'alphaTest',
-      'transparentZWrite',
-      'transparent',
-    ]
+    for (const group of groupMaterialInfos(materialInfos)) {
+      const result = yield* processSingleGroup(group, opts, excludedMeshes)
 
-    for (const renderMode of renderModeOrder) {
-      for (const doubleSided of [false, true]) {
-        const groupKey = getMeshGroupKey(renderMode, doubleSided)
-        const infos = groupedInfos.get(groupKey)
-        if (!infos || infos.length === 0) continue
+      groups.set(group.key, {
+        mesh: result.mesh,
+        material: result.material,
+        outlineMesh: result.outlineMesh,
+        outlineMaterial: result.outlineMaterial,
+      })
 
-        const result = yield* processSingleGroup(
-          infos,
-          opts,
-          excludedMeshes,
-          renderMode,
-          doubleSided,
-        )
-
-        groups.set(groupKey, {
-          mesh: result.mesh,
-          material: result.material,
-          outlineMesh: result.outlineMesh,
-          outlineMaterial: result.outlineMaterial,
+      // マテリアルスロット情報を統合
+      for (const [mat, slotIndex] of result.materialSlotIndex) {
+        materialSlotIndex.set(mat, {
+          renderMode: group.renderMode,
+          doubleSided: group.doubleSided,
+          groupKey: group.key,
+          slotIndex,
         })
-
-        // マテリアルスロット情報を統合
-        for (const [mat, slotIndex] of result.materialSlotIndex) {
-          materialSlotIndex.set(mat, {
-            renderMode,
-            doubleSided,
-            groupKey,
-            slotIndex,
-          })
-        }
-
-        totalMeshCount += result.meshCount
-        totalMaterialCount += result.materialCount
       }
+
+      totalMeshCount += result.meshCount
+      totalMaterialCount += result.materialCount
     }
 
     if (groups.size === 0) {
@@ -457,12 +411,14 @@ function combineMToonMaterialsInternal(
 /**
  * MToonAtlasMaterial / MToonAtlasNodeMaterial を作成
  *
- * 代表マテリアルのアトラス化されたテクスチャを使用。
+ * 代表マテリアルのアトラス化されたテクスチャと、グループのマットキャップを使用。
+ * マットキャップはアトラス化されず代表が持つとは限らないため、別に受け取る。
  * 対象マテリアルが prefersParameterBuffer を持つ場合（TSL / WebGPU 版）は
  * DataTexture を生成せず生パラメータ配列をそのまま渡し、UBO 上限超過はエラーを返す。
  */
 function createMToonAtlasMaterial(
   representativeMaterial: MToonLikeMaterial,
+  matcapTexture: Texture | null,
   packedParameters: PackedMaterialParameters,
   slotAttributeName: string,
   renderMode: RenderMode,
@@ -487,8 +443,8 @@ function createMToonAtlasMaterial(
   if (representativeMaterial.emissiveMap) {
     atlasedTextures.emissive = representativeMaterial.emissiveMap
   }
-  if (representativeMaterial.matcapTexture) {
-    atlasedTextures.matcap = representativeMaterial.matcapTexture
+  if (matcapTexture) {
+    atlasedTextures.matcap = matcapTexture
   }
   if (representativeMaterial.rimMultiplyTexture) {
     atlasedTextures.rim = representativeMaterial.rimMultiplyTexture

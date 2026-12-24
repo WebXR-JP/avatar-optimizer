@@ -3,12 +3,14 @@
  *
  * WebGPURenderer 向けテスト（MToonAtlasNodeMaterialWebGPU.test.ts）と同等の観点で以下を検証する:
  * - 複数マテリアル間でシェーダープログラムを共有しつつ、各スロットとアトラステクスチャが混線しないこと
+ * - マットキャップの有無や種類が違うマテリアルを統合しても、元のマテリアルにだけ描画されること
  * - アウトライン（worldCoordinates / screenCoordinates）が描画できること
  * - 実 VRM（AliciaSolid.vrm）の最適化 → 描画 → エクスポート → 再読込＆再描画が通ること
  * - 実 VRM 3 体の同時描画（異なる色・ポーズ）で混線しないこと
  * - 多数体（16 体）の連続描画＋途中退室（dispose）・再入室で残存描画が壊れないこと
  */
 
+import { MToonMaterial } from '@pixiv/three-vrm'
 import { MToonAtlasMaterial } from '@webxr-jp/mtoon-atlas'
 import {
   AmbientLight,
@@ -23,6 +25,7 @@ import { describe, expect, it } from 'vitest'
 import { optimizeModel } from '../../src/avatar-optimizer'
 import { exportVRM, loadVRM } from '../../src/io'
 import {
+  createCombinedMatcapQuads,
   createMultiSlotParameterData,
   createParameterData,
   createParameterDataTexture,
@@ -31,6 +34,7 @@ import {
   createTwoSlotQuadGeometry,
   expectPixelMatchesRgb,
   GRID_PALETTE,
+  MATCAP_COMBINE_CASES,
   measureRegionColor,
   sampleCanvasPixel,
 } from './helpers/atlas-rendering'
@@ -208,6 +212,41 @@ describe('MToonAtlasMaterial with WebGLRenderer', () => {
       renderer.dispose()
     }
   })
+
+  it.each(MATCAP_COMBINE_CASES)(
+    '統合後もマットキャップが元のマテリアルにだけ描画される（$label）',
+    ({ matcaps }) => {
+      const width = 96
+      const height = 32
+      const renderer = new WebGLRenderer({
+        antialias: false,
+        preserveDrawingBuffer: true,
+      })
+      renderer.setSize(width, height)
+
+      try {
+        const scene = new Scene()
+        const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
+        camera.position.z = 2
+        const light = new DirectionalLight(0xffffff, Math.PI)
+        light.position.set(0, 0, 1)
+        scene.add(
+          light,
+          ...createCombinedMatcapQuads(matcaps, () => new MToonMaterial()),
+        )
+        renderer.render(scene, camera)
+
+        matcaps.forEach((rgb, i) => {
+          expectPixelMatchesRgb(
+            sampleCanvasPixel(renderer.domElement, 16 + 32 * i, 16),
+            rgb ?? [0, 0, 0],
+          )
+        })
+      } finally {
+        renderer.dispose()
+      }
+    },
+  )
 
   it('アウトライン（worldCoordinates / screenCoordinates）を描画できる', () => {
     const renderer = new WebGLRenderer({
