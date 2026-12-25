@@ -14,6 +14,11 @@ import {
 } from 'three'
 import { describe, expect, it } from 'vitest'
 import { mergeGeometriesWithSlotAttribute } from '../../src/util/mesh/merge-mesh'
+import {
+  computeSkinnedVertices,
+  createPosedSkeleton,
+  createWeightedGeometry,
+} from './helpers/posed-skin'
 
 describe('merge-mesh', () => {
   describe('mergeGeometriesWithSlotAttribute', () => {
@@ -595,6 +600,141 @@ describe('merge-mesh', () => {
         expect(positions.getX(3)).toBeCloseTo(2)
         expect(positions.getY(3)).toBeCloseTo(0)
       }
+    })
+
+    it('should keep skinned vertices in place when the current pose differs from the inverseBindMatrices', () => {
+      const { root, skeleton } = createPosedSkeleton()
+      const mesh = new SkinnedMesh(
+        createWeightedGeometry(0),
+        new MToonMaterial(),
+      )
+      mesh.bind(skeleton, new Matrix4())
+
+      // 同じボーンを使うが、IBM にノードの移動が焼き込まれた補正の一様なメッシュ
+      // （食い違うメッシュと一緒に統合しても、互いに影響しないこと）
+      const bakedTranslation = new Matrix4().makeTranslation(0.2, 0.3, -0.1)
+      const uniformSkeleton = new Skeleton(
+        skeleton.bones,
+        skeleton.bones.map((bone) =>
+          bone.matrixWorld.clone().invert().multiply(bakedTranslation),
+        ),
+      )
+      const uniformMesh = new SkinnedMesh(
+        createWeightedGeometry(0.05),
+        new MToonMaterial(),
+      )
+      uniformMesh.bind(uniformSkeleton, new Matrix4())
+
+      // bindMatrix が identity でない、食い違うメッシュ
+      const boundMesh = new SkinnedMesh(
+        createWeightedGeometry(-0.05),
+        new MToonMaterial(),
+      )
+      boundMesh.bind(
+        skeleton,
+        new Matrix4().makeRotationY(0.5).setPosition(0.1, 0, 0.2),
+      )
+
+      const meshes = [mesh, uniformMesh, boundMesh]
+      const sourceAttributes = meshes.map((m) =>
+        ['position', 'normal', 'tangent'].map((name) =>
+          Array.from(m.geometry.getAttribute(name).array),
+        ),
+      )
+      const expected = meshes.flatMap((m) =>
+        computeSkinnedVertices(m.geometry, m.skeleton, m.bindMatrix),
+      )
+
+      const result = mergeGeometriesWithSlotAttribute(
+        meshes,
+        new Map<Mesh, number>(meshes.map((m, i) => [m, i])),
+        'mtoonMaterialSlot',
+      )
+
+      expect(result.isOk()).toBe(true)
+      if (result.isErr()) return
+      const [merged] = result.value
+      const mergedSkeleton = merged.userData.skeleton as Skeleton
+      const actual = computeSkinnedVertices(
+        merged,
+        mergedSkeleton,
+        merged.userData.bindMatrix as Matrix4,
+      )
+
+      expect(actual).toHaveLength(expected.length)
+      actual.forEach((vertex, i) => {
+        expect(vertex.position.distanceTo(expected[i].position)).toBeLessThan(
+          1e-6,
+        )
+        expect(vertex.normal.distanceTo(expected[i].normal)).toBeLessThan(1e-6)
+        expect(vertex.tangent.distanceTo(expected[i].tangent)).toBeLessThan(
+          1e-6,
+        )
+        // 接線の w（従法線の向き）は変わらない
+        expect(merged.getAttribute('tangent').getW(i)).toBe(
+          meshes[Math.floor(i / 6)].geometry
+            .getAttribute('tangent')
+            .getW(i % 6),
+        )
+      })
+
+      // 統合スケルトンは現在の姿勢がバインドポーズになっている
+      root.updateMatrixWorld(true)
+      mergedSkeleton.bones.forEach((bone, i) => {
+        const skinMatrix = bone.matrixWorld
+          .clone()
+          .multiply(mergedSkeleton.boneInverses[i])
+        new Matrix4().elements.forEach((value, j) => {
+          expect(skinMatrix.elements[j]).toBeCloseTo(value, 6)
+        })
+      })
+
+      // 元のジオメトリは変更しない
+      meshes.forEach((m, i) => {
+        ;['position', 'normal', 'tangent'].forEach((name, j) => {
+          expect(Array.from(m.geometry.getAttribute(name).array)).toEqual(
+            sourceAttributes[i][j],
+          )
+        })
+      })
+    })
+
+    it('should ignore NaN skin weights when baking the current pose', () => {
+      const { skeleton } = createPosedSkeleton()
+      const geometry = createWeightedGeometry(0)
+      const weights = geometry.getAttribute('skinWeight')
+      // 頂点 3 は片方だけ、頂点 0 はすべて NaN
+      weights.setX(3, NaN)
+      weights.setXYZW(0, NaN, NaN, NaN, NaN)
+      const mesh = new SkinnedMesh(geometry, new MToonMaterial())
+      mesh.bind(skeleton, new Matrix4())
+
+      const result = mergeGeometriesWithSlotAttribute(
+        [mesh],
+        new Map<Mesh, number>([[mesh, 0]]),
+        'mtoonMaterialSlot',
+      )
+
+      expect(result.isOk()).toBe(true)
+      if (result.isErr()) return
+      const [merged] = result.value
+      for (const name of ['position', 'normal', 'tangent']) {
+        expect(
+          Array.from(merged.getAttribute(name).array).every(Number.isFinite),
+        ).toBe(true)
+      }
+
+      // 頂点 3 は有効なウェイトが残る Thumb の姿勢だけで焼き込まれる
+      const thumb = 2
+      const expected = new Vector3()
+        .fromBufferAttribute(geometry.getAttribute('position'), 3)
+        .applyMatrix4(skeleton.boneInverses[thumb])
+        .applyMatrix4(skeleton.bones[thumb].matrixWorld)
+      expect(
+        new Vector3()
+          .fromBufferAttribute(merged.getAttribute('position'), 3)
+          .distanceTo(expected),
+      ).toBeLessThan(1e-6)
     })
 
     it('should handle meshes with no valid geometry', () => {
