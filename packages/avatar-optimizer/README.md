@@ -8,6 +8,7 @@
 - Texture atlas generation for material consolidation
 - Mesh simplification using meshoptimizer
 - Unused BlendShape (MorphTarget) pruning based on VRM expressions
+- Lossless reduction of expression morph data (unused vertices are dropped per primitive, and morph targets are exported as glTF sparse accessors)
 - KTX2 texture compression support
 - VRM0 to VRM1 skeleton migration utilities
 - Runs in browsers and in Node (atlas composition via WebGPU / Dawn)

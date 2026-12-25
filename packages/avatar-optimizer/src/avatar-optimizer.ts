@@ -2,6 +2,7 @@ import type { VRM } from '@pixiv/three-vrm'
 import { err, ok, ResultAsync, safeTry } from 'neverthrow'
 import { BufferAttribute, Mesh } from 'three'
 import type { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
+import { compactMeshGeometries } from './process/compact-meshes'
 import {
   compressAtlasTexturesToKtx2,
   resolveKtx2LoaderForOptimization,
@@ -181,6 +182,10 @@ export function optimizeModel(
         )
       }
 
+      // 統合しないメッシュから、インデックスで参照されない頂点を取り除く
+      // （統合するメッシュは combineMeshAndMaterial の中で取り除かれる）
+      compactMeshGeometries(rootNode, excludedMeshes)
+
       // アトラステクスチャを KTX2 へ圧縮し、GPU 向け CompressedTexture に差し替える
       // マテリアル統合前に行うことで、統合マテリアル・アウトライン双方が同じ圧縮テクスチャを共有する
       if (options.textureCompression) {
@@ -329,6 +334,11 @@ export function optimizeModel(
           excludedMeshes,
           options.simplify,
         )
+      }
+
+      // 表情で使うメッシュから、インデックスで参照されない頂点を取り除く
+      if (!isAlreadyOptimized) {
+        compactMeshGeometries(rootNode, excludedMeshes)
       }
 
       // スキップしたことを呼び出し側へ伝える。
