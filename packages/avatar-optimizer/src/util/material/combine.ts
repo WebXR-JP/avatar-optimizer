@@ -206,15 +206,16 @@ function processSingleGroup(
     // アウトラインはこの後 clone して isOutline で BackSide に切り替わる
     if (doubleSided) atlasMaterial.side = DoubleSide
 
-    // マージ対象がない場合はマテリアルのみ返す（excludedMeshes専用グループ）
-    if (meshesForMerge.length === 0) {
+    // 描画できるマージ対象がない場合はマテリアルのみ返す
+    // （excludedMeshes 専用グループや、空ジオメトリのメッシュだけのグループ）
+    if (renderableMergeMeshCount === 0) {
       return ok({
         mesh: null,
         material: atlasMaterial,
         outlineMesh: undefined,
         outlineMaterial: undefined,
         materialSlotIndex,
-        meshCount: 0,
+        meshCount: meshesForMerge.length,
         materialCount: materials.length,
       })
     }

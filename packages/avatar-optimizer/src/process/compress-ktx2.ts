@@ -124,6 +124,18 @@ function collectUniqueTargetTextures(
   return uniqueTextures
 }
 
+/**
+ * アトラス化されない元のテクスチャ（マットキャップ）を KTX2 へ圧縮できるか
+ *
+ * 既に GPU 圧縮形式のものは画素を読めない。縦横が 4 の倍数でないものは
+ * ブロック圧縮形式の制約に合わず、WebGPU ではテクスチャを作れない
+ */
+function canCompressOriginalTexture(texture: Texture): boolean {
+  if (isCompressedTexture(texture)) return false
+  const image = texture.image as { width?: number; height?: number } | null
+  return (image?.width ?? 0) % 4 === 0 && (image?.height ?? 0) % 4 === 0
+}
+
 function getMaterialSlotTexture(
   material: MToonLikeMaterial,
   slot: AtlasedMaterialSlot,
@@ -268,11 +280,23 @@ export function compressAtlasTexturesToKtx2(
 ): ResultAsync<void, OptimizationError> {
   return safeTry(async function* () {
     const uniqueTextures = collectUniqueTargetTextures(materialInfos)
+    const atlasTexturesSet = new Set<Texture>(Object.values(atlasMap))
     const texturesToCompress: Array<{ key: string; texture: Texture }> = []
 
     for (const [key, texture] of uniqueTextures) {
       // 既に KTX2 バイナリが紐づいている場合は再圧縮しない
       if (getKtx2Source(texture)) {
+        continue
+      }
+
+      // マットキャップは元のテクスチャをそのまま使うので、圧縮できなくても描画できる
+      if (
+        !atlasTexturesSet.has(texture) &&
+        !canCompressOriginalTexture(texture)
+      ) {
+        console.warn(
+          `マットキャップ "${texture.name || 'unnamed'}" は圧縮済みか、縦横が 4 の倍数でないため、KTX2 に圧縮せず元のまま使います`,
+        )
         continue
       }
 
@@ -336,7 +360,6 @@ export function compressAtlasTexturesToKtx2(
     }
 
     // 全テクスチャが揃ってからマテリアル上を差し替え、atlasMap 由来の旧 DataTexture のみ解放する
-    const atlasTexturesSet = new Set<Texture>(Object.values(atlasMap))
     const disposedOriginals = new Set<Texture>()
 
     for (const info of materialInfos) {

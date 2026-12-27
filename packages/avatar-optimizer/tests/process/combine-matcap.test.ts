@@ -146,6 +146,18 @@ describe('マットキャップを持つマテリアルの統合', () => {
     ])
   })
 
+  it('空のメッシュだけが持つマットキャップがあっても、残りのマテリアルを統合できる', () => {
+    const empty = createInfo(createTexture('empty'))
+    empty.meshes[0].geometry = new BufferGeometry()
+    const infos = [createInfo(createTexture('a')), empty]
+
+    const { groups, statistics } = combineMToonMaterials(infos)._unsafeUnwrap()
+
+    expect(groups.get('opaque')!.mesh).not.toBeNull()
+    expect(groups.get('opaque_matcap2')!.mesh).toBeNull()
+    expect(statistics.originalMeshCount).toBe(2)
+  })
+
   it('マットキャップの種類は、片面・両面のグループごとに数える', () => {
     const infos = [
       createInfo(createTexture('a')),
