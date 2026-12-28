@@ -58,6 +58,7 @@ export interface GLTFParser
   json: any
   associations: Map<any, any>
   getDependency: (type: string, index: number) => Promise<any>
+  loadBufferView: (bufferViewIndex: number) => Promise<ArrayBuffer>
   loadTexture: (index: number) => Promise<Texture>
 }
 
