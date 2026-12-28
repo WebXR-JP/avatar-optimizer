@@ -19,6 +19,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { exportVRM, loadVRM, optimizeModel } from '../../src'
 import { createNodeAtlasRenderer, installNodePolyfills } from '../../src/node'
 import { composeImagesToAtlas } from '../../src/util/texture/composite'
+import { measureStripError, THIN_ISLAND_CASES } from '../helpers/thin-island'
 
 const fixturesDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -138,6 +139,16 @@ describe.runIf(renderer)('Node + WebGPU', () => {
       renderer!.getClearColor(new (await import('three')).Color()).getHex(),
     ).toBe(0x336699)
   })
+
+  it.each(THIN_ISLAND_CASES)(
+    'アトラス上の幅が 1 画素に満たない UV の島（%s）も元テクスチャの色になる',
+    async (_label, strip) => {
+      const errors = await measureStripError(strip, renderer!)
+      for (const [slot, error] of Object.entries(errors)) {
+        expect(error, slot).toBeLessThan(4)
+      }
+    },
+  )
 
   it.each([
     ['AliciaSolid.vrm（VRM 0.x）', 'AliciaSolid.vrm'],

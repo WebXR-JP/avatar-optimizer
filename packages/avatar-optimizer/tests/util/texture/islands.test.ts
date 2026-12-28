@@ -1,8 +1,9 @@
-import { BufferAttribute, BufferGeometry, Mesh } from 'three'
+import { BufferAttribute, BufferGeometry, Mesh, Vector2 } from 'three'
 import { describe, expect, it } from 'vitest'
 import {
   applyDilation,
   buildUVIslandGeometry,
+  findThinIslandPixels,
   planDilation,
 } from '../../../src/util/texture/islands'
 
@@ -54,6 +55,102 @@ describe('buildUVIslandGeometry', () => {
 
   it('メッシュが無いと null を返す', () => {
     expect(buildUVIslandGeometry([])).toBeNull()
+  })
+})
+
+describe('findThinIslandPixels', () => {
+  const SIZE = 16
+  const fullSlot = { offset: new Vector2(0, 0), scale: new Vector2(1, 1) }
+
+  /** 三角形（アトラスの画素単位の座標）が通る、塗られない画素を [x, y, 参照位置の x, y] で返す */
+  function find(
+    triangles: number[],
+    coveredPixels: Array<[number, number]> = [],
+    slot = fullSlot,
+  ) {
+    const uvs = triangles.map((value, i) => {
+      const axis = i % 2 === 0 ? 'x' : 'y'
+      return (value / SIZE - slot.offset[axis]) / slot.scale[axis]
+    })
+    const covered = new Uint8Array(SIZE * SIZE)
+    for (const [x, y] of coveredPixels) covered[y * SIZE + x] = 1
+    const thin = findThinIslandPixels(
+      buildUVIslandGeometry([createMesh(uvs)])!,
+      slot,
+      SIZE,
+      SIZE,
+      covered,
+    )
+    return Array.from(thin.pixels, (pixel, i) => [
+      pixel % SIZE,
+      Math.floor(pixel / SIZE),
+      (slot.offset.x + slot.scale.x * thin.uvs[i * 2]) * SIZE,
+      (slot.offset.y + slot.scale.y * thin.uvs[i * 2 + 1]) * SIZE,
+    ])
+  }
+
+  it('1 画素に収まる三角形は、その画素を三角形の重心の色で塗る', () => {
+    const found = find([3.6, 5.6, 3.9, 5.6, 3.6, 5.9])
+    expect(found).toHaveLength(1)
+    const [x, y, sampleX, sampleY] = found[0]
+    expect([x, y]).toEqual([3, 5])
+    expect(sampleX).toBeCloseTo(3.7, 4)
+    expect(sampleY).toBeCloseTo(5.7, 4)
+  })
+
+  it('細長い三角形は通る画素をすべて塗り、参照位置は各画素の中かつ三角形の内側になる', () => {
+    // y = 5.6〜5.9 に収まる、x = 2〜7.9 の細長い三角形
+    const found = find([2, 5.6, 7.9, 5.6, 2, 5.9])
+    expect(found.map(([x, y]) => [x, y])).toEqual(
+      [2, 3, 4, 5, 6, 7].map((x) => [x, 5]),
+    )
+    for (const [x, , sampleX, sampleY] of found) {
+      expect(sampleX).toBeGreaterThan(x)
+      expect(sampleX).toBeLessThan(x + 1)
+      expect(sampleY).toBeGreaterThan(5.6)
+      // 斜辺の下側
+      expect(sampleY).toBeLessThan(5.9 - (0.3 / 5.9) * (sampleX - 2))
+    }
+  })
+
+  it('塗られた画素と、その隣の画素は対象にしない（縁の色で埋まるため）', () => {
+    const found = find([2, 5.6, 7.9, 5.6, 2, 5.9], [[4, 5]])
+    expect(found.map(([x]) => x)).toEqual([2, 6, 7])
+  })
+
+  it('同じ画素を通る三角形が複数あれば、画素に入る面積が大きい方を使う', () => {
+    const small = [3.1, 5.1, 3.2, 5.1, 3.1, 5.2]
+    const large = [3.6, 5.6, 3.9, 5.6, 3.6, 5.9]
+    for (const triangles of [
+      [...small, ...large],
+      [...large, ...small],
+    ]) {
+      const found = find(triangles)
+      expect(found).toHaveLength(1)
+      expect(found[0][2]).toBeCloseTo(3.7, 4)
+    }
+  })
+
+  it('スロットの端ちょうどにある島は、隣のスロットではなく自分のスロットの画素を塗る', () => {
+    const slot = { offset: new Vector2(0, 0), scale: new Vector2(0.5, 0.5) }
+    // スロットは 0〜8。y = 8 の線は画素としては隣のスロットの行 8 にあたる
+    const found = find([3.2, 8, 3.8, 8, 3.5, 8], [], slot)
+    expect(found.map(([x, y]) => [x, y])).toEqual([[3, 7]])
+  })
+
+  it('画素の中心を 1 つも含まない小さなスロットでは、隣のスロットの画素を塗らない', () => {
+    // スロットは x = 4.6〜4.9、y = 4.6〜4.9
+    const slot = {
+      offset: new Vector2(4.6 / SIZE, 4.6 / SIZE),
+      scale: new Vector2(0.3 / SIZE, 0.3 / SIZE),
+    }
+    expect(find([4.6, 4.6, 4.9, 4.6, 4.6, 4.9], [], slot)).toEqual([])
+  })
+
+  it('隣のスロットが塗られていても、自分のスロットの画素は塗る', () => {
+    const slot = { offset: new Vector2(0, 0), scale: new Vector2(0.5, 0.5) }
+    const found = find([7.6, 3.6, 7.9, 3.6, 7.6, 3.9], [[8, 3]], slot)
+    expect(found.map(([x, y]) => [x, y])).toEqual([[7, 3]])
   })
 })
 

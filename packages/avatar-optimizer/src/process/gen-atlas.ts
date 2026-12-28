@@ -20,10 +20,7 @@ import {
   PatternMaterialMapping,
 } from '../types'
 import { composeImagesToAtlas } from '../util/texture/composite'
-import {
-  buildUVIslandGeometry,
-  type DilationPlan,
-} from '../util/texture/islands'
+import { buildUVIslandGeometry, type IslandPlan } from '../util/texture/islands'
 import { ImageMatrixPair } from '../util/texture/types'
 
 /** デフォルトのアトラス解像度 */
@@ -174,7 +171,7 @@ export function generateAtlasImagesFromPatterns(
     : []
   const disposeIslands = () =>
     patternIslands.forEach((geometry) => geometry?.dispose())
-  const dilationPlans = new Map<string, DilationPlan>()
+  const dilationPlans = new Map<string, IslandPlan>()
 
   return safeTry(async function* () {
     // 例外で抜けても島のジオメトリを破棄する
