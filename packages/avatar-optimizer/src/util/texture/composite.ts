@@ -261,20 +261,25 @@ function composeWithWebGPU(
       const { scene, camera, geometries, restoreColorSpaces } =
         setupScene(uploadable)
       const renderTarget = new RenderTarget(width, height)
-      const restoreState = saveRendererState(renderer)
 
       try {
-        renderer.setRenderTarget(renderTarget)
-        renderer.setClearColor(0x000000, 0)
-
         const isWebGPUBackend =
           (renderer.backend as { isWebGPUBackend?: boolean })
             .isWebGPUBackend === true
 
-        // 描画してピクセルデータを読み取り、WebGL と同じ行順（行 0 = v0）にそろえる
+        // 描画してピクセルデータを読み取り、WebGL と同じ行順（行 0 = v0）にそろえる。
+        // 読み戻しを待つ間にアプリの描画ループが同じレンダラーを使うことがあるので、
+        // 描画先とクリア色は描画のたびに設定し、待つ前に元へ戻す
         const renderPixels = async (target: Scene): Promise<Uint8Array> => {
-          renderer.clear()
-          renderer.render(target, camera)
+          const restoreState = saveRendererState(renderer)
+          try {
+            renderer.setRenderTarget(renderTarget)
+            renderer.setClearColor(0x000000, 0)
+            renderer.clear()
+            renderer.render(target, camera)
+          } finally {
+            restoreState()
+          }
           const data = (await renderer.readRenderTargetPixelsAsync(
             renderTarget,
             0,
@@ -307,7 +312,6 @@ function composeWithWebGPU(
 
         return createAtlasTexture(pixels, width, height, colorSpace)
       } finally {
-        restoreState()
         disposeScene(scene, geometries)
         renderTarget.dispose()
         restoreColorSpaces()

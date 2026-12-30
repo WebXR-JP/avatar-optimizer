@@ -8,14 +8,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  Color,
   DataTexture,
+  RenderTarget,
   RGBAFormat,
   Texture,
   UnsignedByteType,
   Vector2,
 } from 'three'
 import type { WebGPURenderer } from 'three/webgpu'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { exportVRM, loadVRM, optimizeModel } from '../../src'
 import { createNodeAtlasRenderer, installNodePolyfills } from '../../src/node'
 import { composeImagesToAtlas } from '../../src/util/texture/composite'
@@ -135,9 +137,43 @@ describe.runIf(renderer)('Node + WebGPU', () => {
 
     expect(renderer!.getRenderTarget()).toBeNull()
     expect(renderer!.getClearAlpha()).toBe(0.5)
-    expect(
-      renderer!.getClearColor(new (await import('three')).Color()).getHex(),
-    ).toBe(0x336699)
+    expect(renderer!.getClearColor(new Color()).getHex()).toBe(0x336699)
+  })
+
+  it('読み戻しを待つ間にアプリが描画先とクリア色を変えても、正しく合成し、アプリの設定を上書きしない', async () => {
+    const appTarget = new RenderTarget(4, 4)
+    renderer!.setRenderTarget(null)
+    const readPixels = renderer!.readRenderTargetPixelsAsync.bind(renderer)
+    const targetsWhileWaiting: unknown[] = []
+    const spy = vi
+      .spyOn(renderer!, 'readRenderTargetPixelsAsync')
+      .mockImplementation(async (...args) => {
+        const data = await readPixels(...args)
+        // 待っている間に描画ループが 1 フレーム進んだ状況
+        targetsWhileWaiting.push(renderer!.getRenderTarget())
+        renderer!.setRenderTarget(appTarget)
+        renderer!.setClearColor(0xffffff, 1)
+        return data
+      })
+
+    try {
+      const errors = await measureStripError(THIN_ISLAND_CASES[0][1], renderer!)
+      for (const [slot, error] of Object.entries(errors)) {
+        expect(error, slot).toBeLessThan(4)
+      }
+      // 待っている間のアプリの描画が、アトラス用の描画先へ向かない
+      expect(targetsWhileWaiting[0]).toBeNull()
+      expect(targetsWhileWaiting.slice(1)).toSatisfy((targets: unknown[]) =>
+        targets.every((target) => target === appTarget),
+      )
+      // 合成が終わっても、待っている間にアプリが変えた設定のまま
+      expect(renderer!.getRenderTarget()).toBe(appTarget)
+      expect(renderer!.getClearColor(new Color()).getHex()).toBe(0xffffff)
+    } finally {
+      spy.mockRestore()
+      renderer!.setRenderTarget(null)
+      appTarget.dispose()
+    }
   })
 
   it.each(THIN_ISLAND_CASES)(
