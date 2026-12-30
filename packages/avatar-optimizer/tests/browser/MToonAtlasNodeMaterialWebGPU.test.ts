@@ -3,7 +3,7 @@
  *
  * 通常の `pnpm test`（vitest.config.ts）では WebGL2 フォールバック（forceWebGL: true）、
  * `pnpm test:webgpu`（vitest.webgpu.config.ts）ではネイティブ WebGPU（非フォールバック）で
- * 同一の全 7 ケースを実行し、各バックエンドが意図通り使われていることも明示検証する。
+ * 同一の全ケースを実行し、各バックエンドが意図通り使われていることも明示検証する。
  *
  * ピクセル検証は SwapChain 破棄タイミングの影響を避けるため RenderTarget +
  * `readRenderTargetPixelsAsync()` で直接読み出す。
@@ -344,6 +344,54 @@ describe(`MToonAtlasNodeMaterial with WebGPURenderer (${BACKEND_LABEL})`, () => 
 
       expect(pixels.at(16, 32)[1]).toBeGreaterThan(180)
       expect(pixels.at(48, 32)[1]).toBeGreaterThan(180)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('本体色と影色のテクスチャを共有するマテリアルを先に描いても、後のマテリアルの影色が混線しない', async () => {
+    const { renderer, target, dispose } = await createVerifiedRenderer(128, 128)
+
+    try {
+      const scene = new Scene()
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
+      camera.position.z = 2
+      // 裏から照らして影色だけを見せる
+      const light = new DirectionalLight(0xffffff, Math.PI)
+      light.position.set(0, 0, -1)
+      scene.add(light)
+
+      const createShadedMaterial = (
+        baseColor: DataTexture,
+        shade: DataTexture,
+      ) => {
+        const data = createParameterData([1, 1, 1], [1, 1, 1])
+        // 発光は使わない
+        data[11] = 0
+        data[9 * 4 + 11] = 0
+        return new MToonAtlasNodeMaterial({
+          parameterBuffer: {
+            data,
+            slotCount: 2,
+            texelsPerSlot: 9,
+            atlasedTextures: { baseColor, shade },
+          },
+        })
+      }
+      const green = createSolidTexture(0, 255, 0)
+      const sharing = createShadedMaterial(green, green)
+      const separate = createShadedMaterial(
+        createSolidTexture(255, 0, 0),
+        createSolidTexture(0, 0, 255),
+      )
+
+      scene.add(new Mesh(createTwoSlotQuadGeometry(0, 0.5, 2, 1), sharing))
+      renderer.render(scene, camera)
+      scene.add(new Mesh(createTwoSlotQuadGeometry(0, -0.5, 2, 1), separate))
+      const pixels = await renderAndReadPixels(renderer, target, scene, camera)
+
+      expectPixelMatchesRgb(pixels.at(64, 32), [0, 1, 0])
+      expectPixelMatchesRgb(pixels.at(64, 96), [0, 0, 1])
     } finally {
       dispose()
     }
