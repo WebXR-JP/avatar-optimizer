@@ -9,9 +9,11 @@ import {
 } from 'three'
 import { describe, expect, it, vi } from 'vitest'
 import { compactMeshGeometries } from '../../src/process/compact-meshes'
-import { BOUNDS_VERTEX_COUNT } from '../../src/util/mesh/compact-geometry'
 
 const VERTEX_COUNT = 12
+
+/** 境界を決めている頂点。残りの頂点はすべてこの内側にある */
+const BOUNDS_VERTICES = [0, 1, 11]
 
 /** 顔 1 枚ぶんの頂点とモーフ。複数のプリミティブから共有される */
 function createSharedAttributes() {
@@ -23,8 +25,11 @@ function createSharedAttributes() {
       ),
       3,
     )
+  const position = ramp(0.1, 0)
+  position.setXYZ(0, -10, 0, 0)
+  position.setXYZ(1, 10, 0, 0)
   return {
-    position: ramp(1, 0),
+    position,
     normal: ramp(0.5, 1),
     morphPositions: [ramp(0.1, 0.01), ramp(-0.2, 0.02)],
     morphNormals: [ramp(0.3, 0.03), ramp(-0.4, 0.04)],
@@ -80,7 +85,10 @@ describe('compactMeshGeometries', () => {
 
     expect(
       meshes.map((mesh) => mesh.geometry.getAttribute('position').count),
-    ).toEqual([3 + BOUNDS_VERTEX_COUNT, 4 + BOUNDS_VERTEX_COUNT])
+    ).toEqual([
+      new Set([...BOUNDS_VERTICES, 0, 2, 4]).size,
+      new Set([...BOUNDS_VERTICES, 7, 5, 3, 6]).size,
+    ])
     for (const { geometry } of meshes) {
       const { count } = geometry.getAttribute('position')
       expect(geometry.morphAttributes.position.map((a) => a.count)).toEqual([
@@ -128,36 +136,34 @@ describe('compactMeshGeometries', () => {
     expect(onDispose).toHaveBeenCalledTimes(1)
   })
 
-  it('頂点を共有していたプリミティブ同士の境界球を同じに保つ（半透明の描画順を変えないため）', () => {
+  it('境界球を元のまま保つ（半透明の描画順を変えないため）', () => {
     const shared = createSharedAttributes()
     const meshes = [
       createPrimitive(shared, [0, 2, 4]),
       createPrimitive(shared, [7, 5, 3]),
     ]
-    const original = new BufferGeometry().setAttribute(
-      'position',
-      shared.position,
-    )
-    original.computeBoundingBox()
-
-    compactMeshGeometries(new Group().add(...meshes), meshes)
-
     // WebGPURenderer はジオメトリの、WebGLRenderer は SkinnedMesh の境界球の中心で並べ替える
-    const spheres = meshes.map(({ geometry }) => {
+    const computeBounds = ({ geometry }: Mesh) => {
       const reloaded = new BufferGeometry().setAttribute(
         'position',
         geometry.getAttribute('position'),
       )
       reloaded.computeBoundingBox()
       reloaded.computeBoundingSphere()
-      expect(reloaded.boundingBox).toEqual(original.boundingBox)
-
       const skinnedMesh = new SkinnedMesh(reloaded, new MeshBasicMaterial())
       skinnedMesh.applyBoneTransform = (_index, target) => target
       skinnedMesh.computeBoundingSphere()
-      return [reloaded.boundingSphere, skinnedMesh.boundingSphere]
-    })
-    expect(spheres[1]).toEqual(spheres[0])
+      return [
+        reloaded.boundingBox,
+        reloaded.boundingSphere,
+        skinnedMesh.boundingSphere,
+      ]
+    }
+    const before = meshes.map(computeBounds)
+
+    compactMeshGeometries(new Group().add(...meshes), meshes)
+
+    expect(meshes.map(computeBounds)).toEqual(before)
   })
 
   it('一度絞ったジオメトリは再び差し替えない', () => {
@@ -173,7 +179,7 @@ describe('compactMeshGeometries', () => {
 
   it('頂点が減らないジオメトリは差し替えない（属性の共有を保つ）', () => {
     const shared = createSharedAttributes()
-    const mesh = createPrimitive(shared, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 8, 7])
+    const mesh = createPrimitive(shared, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 9])
     const original = mesh.geometry
 
     compactMeshGeometries(new Group().add(mesh), [mesh])

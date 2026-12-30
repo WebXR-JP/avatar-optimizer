@@ -1,5 +1,5 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { Mesh, Vector3 } from 'three'
+import { type Mesh, SkinnedMesh, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 import {
   exportVRM,
@@ -7,10 +7,7 @@ import {
   optimizeModel,
   type OptimizeModelOptions,
 } from '../../src'
-import {
-  BOUNDS_VERTEX_COUNT,
-  countUnreferencedVertices,
-} from '../../src/util/mesh/compact-geometry'
+import { countRemovableVertices } from '../../src/util/mesh/compact-geometry'
 
 /** 表情のモーフが参照するメッシュを名前で引けるようにして集める */
 function collectMorphMeshes(vrm: VRM): Map<string, Mesh> {
@@ -56,17 +53,50 @@ function captureExpressionPositions(vrm: VRM): Map<string, Float32Array> {
   return result
 }
 
-/** 描画順（奥行きの並べ替え）の基準になる、メッシュごとの境界球の中心を集める */
-function captureSortCenters(vrm: VRM): Map<string, Float32Array> {
+/** WebGLRenderer が描画順（奥行きの並べ替え）に使う、SkinnedMesh の境界球の中心 */
+function computeSkinnedCenter(mesh: Mesh): Vector3 {
+  if (!(mesh instanceof SkinnedMesh)) throw new Error('SkinnedMesh ではない')
+  mesh.computeBoundingSphere()
+  return mesh.boundingSphere!.center.clone()
+}
+
+/** WebGPURenderer が描画順に使う、ジオメトリの境界球の中心 */
+function getGeometryCenter(mesh: Mesh): Vector3 {
+  return mesh.geometry.boundingSphere!.center.clone()
+}
+
+/** 描画順の基準になる境界球の中心を、メッシュごとにワールド座標で集める */
+function captureCenters(
+  vrm: VRM,
+  getCenter: (mesh: Mesh) => Vector3,
+): Map<string, Float32Array> {
   return new Map(
-    [...collectMorphMeshes(vrm)].map(([name, mesh]) => {
-      const center = mesh.geometry.boundingSphere!.center.clone()
-      return [
-        name,
-        new Float32Array(center.applyMatrix4(mesh.matrixWorld).toArray()),
-      ]
-    }),
+    [...collectMorphMeshes(vrm)].map(([name, mesh]) => [
+      name,
+      new Float32Array(
+        getCenter(mesh).applyMatrix4(mesh.matrixWorld).toArray(),
+      ),
+    ]),
   )
+}
+
+/** 境界球の中心が完全に等しいメッシュの組を、名前で返す（奥行きが等しく、常にファイル内の順に描かれる） */
+function groupByEqualCenter(vrm: VRM): string[] {
+  const groups = new Map<string, string[]>()
+  for (const [name, mesh] of collectMorphMeshes(vrm)) {
+    const key = computeSkinnedCenter(mesh).toArray().join()
+    groups.set(key, [...(groups.get(key) ?? []), name])
+  }
+  return [...groups.values()].map((names) => names.sort().join()).sort()
+}
+
+/** 頭を傾けて口を開け、初めて描くときのポーズが元の姿勢でない状況にする */
+function applyTiltedPose(vrm: VRM): void {
+  vrm.humanoid.getNormalizedBoneNode('head')!.rotation.set(0.4, 0.5, 0.3)
+  vrm.humanoid.getNormalizedBoneNode('neck')!.rotation.set(0.4, 0, 0.4)
+  vrm.expressionManager!.setValue('aa', 1)
+  vrm.update(0)
+  vrm.scene.updateMatrixWorld(true)
 }
 
 /** 2 つの記録の最大のずれを返す。rotated なら expected を Y 軸まわりに 180 度回してから比べる */
@@ -112,7 +142,8 @@ describe('表情メッシュのコンパクション（AliciaSolid.vrm）', () =
           0,
         )
       const expected = captureExpressionPositions(vrm)
-      const expectedCenters = captureSortCenters(vrm)
+      const expectedSkinned = captureCenters(vrm, computeSkinnedCenter)
+      const expectedGeometry = captureCenters(vrm, getGeometryCenter)
       const originalVertexCount = countVertices()
       expect(expected.size).toBeGreaterThan(0)
       ;(await optimizeModel(vrm, options))._unsafeUnwrap()
@@ -120,12 +151,19 @@ describe('表情メッシュのコンパクション（AliciaSolid.vrm）', () =
       const rotated = options.migrateVRM0ToVRM1 === true
       expect(countVertices()).toBeLessThan(originalVertexCount)
       for (const mesh of collectMorphMeshes(vrm).values()) {
-        expect(countUnreferencedVertices(mesh.geometry)).toBeLessThanOrEqual(
-          BOUNDS_VERTEX_COUNT,
-        )
+        expect(
+          countRemovableVertices(mesh.geometry, { preserveBounds: true }),
+        ).toBe(0)
       }
       expect(
         maxDeviation(captureExpressionPositions(vrm), expected, rotated),
+      ).toBeLessThan(1e-5)
+      expect(
+        maxDeviation(
+          captureCenters(vrm, computeSkinnedCenter),
+          expectedSkinned,
+          rotated,
+        ),
       ).toBeLessThan(1e-5)
 
       const exported = (await exportVRM(vrm))._unsafeUnwrap()
@@ -134,8 +172,35 @@ describe('表情メッシュのコンパクション（AliciaSolid.vrm）', () =
         maxDeviation(captureExpressionPositions(reloaded), expected, rotated),
       ).toBeLessThan(1e-5)
       expect(
-        maxDeviation(captureSortCenters(reloaded), expectedCenters, rotated),
+        maxDeviation(
+          captureCenters(reloaded, computeSkinnedCenter),
+          expectedSkinned,
+          rotated,
+        ),
+      ).toBeLessThan(1e-5)
+      expect(
+        maxDeviation(
+          captureCenters(reloaded, getGeometryCenter),
+          expectedGeometry,
+          rotated,
+        ),
       ).toBeLessThan(1e-5)
     },
   )
+
+  it('傾いたポーズで初めて描いても、頂点を共有していたメッシュ同士の奥行きが等しいまま', async () => {
+    const buffer = await (await fetch('/AliciaSolid.vrm')).arrayBuffer()
+    const original = (await loadVRM(buffer.slice(0)))._unsafeUnwrap()
+    const vrm = (await loadVRM(buffer))._unsafeUnwrap()
+    ;(await optimizeModel(vrm))._unsafeUnwrap()
+    const exported = (await exportVRM(vrm))._unsafeUnwrap()
+    const reloaded = (await loadVRM(exported))._unsafeUnwrap()
+    for (const model of [original, vrm, reloaded]) applyTiltedPose(model)
+
+    const expected = groupByEqualCenter(original)
+    // 1 つの顔を分け合うメッシュが含まれていること
+    expect(expected.length).toBeLessThan(collectMorphMeshes(original).size)
+    expect(groupByEqualCenter(vrm)).toEqual(expected)
+    expect(groupByEqualCenter(reloaded)).toEqual(expected)
+  })
 })

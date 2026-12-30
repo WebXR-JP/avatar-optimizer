@@ -11,8 +11,8 @@ import {
 /**
  * メッシュごとの有効なモーフ差分ベクトル合計を計算する
  *
- * optimizeModel はインデックスから参照されない頂点を取り除く（残る頂点の順序は変わらない）ため、
- * 参照される頂点だけを頂点番号順に並べ、最適化の前後で比べられるようにする
+ * optimizeModel はインデックスから参照されない頂点を取り除き、残る頂点の番号も変える。
+ * 参照される頂点だけを、インデックスに初めて現れる順（描画順）に並べ、最適化の前後で比べられるようにする
  */
 function captureExpressionMorphState(vrm: VRM): Map<string, Float32Array> {
   const result = new Map<string, Float32Array>()
@@ -23,9 +23,7 @@ function captureExpressionMorphState(vrm: VRM): Map<string, Float32Array> {
     const posTargets = obj.geometry.morphAttributes.position
     if (!influences || !posTargets || posTargets.length === 0) return
 
-    const usedVertices = [...new Set(obj.geometry.index!.array)].sort(
-      (a, b) => a - b,
-    )
+    const usedVertices = [...new Set(obj.geometry.index!.array)]
     const accum = new Float32Array(usedVertices.length * 3)
     let hasNonZero = false
 

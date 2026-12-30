@@ -10,22 +10,27 @@
  *
  * ただし境界は元のまま保つ。three.js は境界球の中心の奥行きで描画順を決めるので、
  * 頂点を共有するプリミティブ同士は奥行きが等しく、必ずファイル内の順に描かれる。
- * 境界がプリミティブごとに変わるとこの順序が視点によって入れ替わり、
- * 眉・まつげ・ハイライトのような半透明の重なり方が元のモデルと変わってしまう。
+ * 境界が変わるとこの順序や、前髪などほかの半透明との前後が視点によって入れ替わり、
+ * 眉・まつげ・ハイライトの重なり方が元のモデルと変わってしまう。
  */
 
 import { type BufferGeometry, Mesh, type Object3D } from 'three'
 import {
-  BOUNDS_VERTEX_COUNT,
+  type CompactGeometryOptions,
   compactIndexedGeometry,
-  countUnreferencedVertices,
+  countRemovableVertices,
 } from '../util/mesh/compact-geometry'
+
+const COMPACT_OPTIONS: CompactGeometryOptions = {
+  preserveMorphAttributes: true,
+  preserveBounds: true,
+}
 
 /**
  * メッシュのジオメトリを、インデックスで参照される頂点だけに絞ったものへ差し替える
  *
  * - モーフ（morphAttributes）と境界は保持し、描画結果は変わらない
- *   （境界のために、描画されない頂点を `BOUNDS_VERTEX_COUNT` 個だけ残す）
+ *   （境界を決めている頂点は、描画されなくても残す）
  * - 元のジオメトリと属性は変更しないため、それらを共有する他のメッシュには影響しない
  * - 同じジオメトリを共有するメッシュ同士は、差し替え後も 1 つのジオメトリを共有する
  * - 頂点が減らないジオメトリはそのまま残す（属性の共有を解いて増やさないため）
@@ -43,11 +48,8 @@ export function compactMeshGeometries(
     const original = mesh.geometry
     let compacted = compactedByOriginal.get(original)
     if (!compacted) {
-      if (countUnreferencedVertices(original) <= BOUNDS_VERTEX_COUNT) continue
-      compacted = compactIndexedGeometry(original, {
-        preserveMorphAttributes: true,
-        preserveBounds: true,
-      })
+      if (countRemovableVertices(original, COMPACT_OPTIONS) === 0) continue
+      compacted = compactIndexedGeometry(original, COMPACT_OPTIONS)
       compactedByOriginal.set(original, compacted)
     }
     mesh.geometry = compacted

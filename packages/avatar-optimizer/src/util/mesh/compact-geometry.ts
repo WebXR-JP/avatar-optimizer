@@ -1,9 +1,10 @@
 import {
-  Box3,
   BufferAttribute,
   BufferGeometry,
   InterleavedBufferAttribute,
+  Sphere,
   TypedArray,
+  Vector3,
 } from 'three'
 
 /**
@@ -15,14 +16,14 @@ export interface CompactGeometryOptions {
   /**
    * 元のジオメトリの境界を保つか（既定: false）
    *
-   * true のとき、元の境界ボックスの隅に置いた `BOUNDS_VERTEX_COUNT` 個の頂点を先頭へ追加する
-   * （インデックスからは参照しないので描画されない）。
+   * true のとき、元の境界を決めている頂点を、インデックスから参照されなくても残して
+   * 先頭に並べる（参照されない頂点は描画されない）。
    */
   preserveBounds?: boolean
 }
 
-/** `preserveBounds` で追加する頂点数（境界ボックスの最小の隅と最大の隅） */
-export const BOUNDS_VERTEX_COUNT = 2
+/** 境界球の縁から、半径のこの割合までの距離にある頂点も境界の頂点として残す */
+const BOUNDS_MARGIN_RATIO = 0.05
 
 /**
  * TypedArray のコンストラクタを使って空配列を作成し、指定インデックスの要素を詰めてコピーする。
@@ -72,43 +73,125 @@ function remapBufferAttribute(
 /**
  * インデックスから参照されている頂点をマークする（O(indexCount + vertexCount)）
  *
- * @returns 頂点ごとの参照フラグと参照されている頂点数。範囲外のインデックスを含む場合は null
+ * @returns 頂点ごとの参照フラグ。範囲外のインデックスを含む場合は null
  */
 function markReferencedVertices(
   indexAttr: BufferAttribute,
   vertexCount: number,
-): { usedFlags: Uint8Array; usedCount: number } | null {
+): Uint8Array | null {
   const usedFlags = new Uint8Array(vertexCount)
-  let usedCount = 0
 
   for (let i = 0; i < indexAttr.count; i++) {
     const vIdx = indexAttr.getX(i)
     if (!Number.isInteger(vIdx) || vIdx < 0 || vIdx >= vertexCount) {
       return null
     }
-    if (usedFlags[vIdx] === 0) {
-      usedFlags[vIdx] = 1
-      usedCount++
-    }
+    usedFlags[vIdx] = 1
   }
 
-  return { usedFlags, usedCount }
+  return usedFlags
 }
 
 /**
- * インデックスから参照されない頂点（`compactIndexedGeometry` で取り除ける頂点）の数を返す
+ * 元の境界を決めている頂点の番号を、境界球を広げる順に集める
+ *
+ * three.js は半透明のメッシュを境界球の中心の奥行きで並べ替える。中心の求め方は 2 通りある。
+ *
+ * - SkinnedMesh の境界球（WebGLRenderer）: 頂点を先頭から順に見て、はみ出すたびに球を広げる。
+ *   結果は並び順にも依存するので、球を広げる頂点を順にすべて集める
+ * - ジオメトリの境界球（WebGPURenderer や再読み込み後）: 境界ボックスの中心。
+ *   各軸の最小・最大の頂点を集める
+ *
+ * これらを先頭に並べると、残りの頂点は球を広げない。頂点を共有していたプリミティブ同士は
+ * 先頭の並びが等しいので、境界球も等しくなる。ポーズや表情で縁の近くの頂点がはみ出しても
+ * 等しいままになるように、縁の近くの頂点も加える。
+ */
+function collectBoundsVertices(
+  position: BufferAttribute | InterleavedBufferAttribute,
+): Set<number> {
+  const sphere = new Sphere().makeEmpty()
+  const vertex = new Vector3()
+  const min = [Infinity, Infinity, Infinity]
+  const max = [-Infinity, -Infinity, -Infinity]
+  const minVertices = [0, 0, 0]
+  const maxVertices = [0, 0, 0]
+  const result = new Set<number>()
+
+  for (let i = 0; i < position.count; i++) {
+    vertex.fromBufferAttribute(position, i)
+    // 空の球の半径は -1 なので、containsPoint だけでは原点の近くの頂点を含むと判定してしまう
+    if (sphere.isEmpty() || !sphere.containsPoint(vertex)) {
+      sphere.expandByPoint(vertex)
+      result.add(i)
+    }
+    for (let axis = 0; axis < 3; axis++) {
+      const value = vertex.getComponent(axis)
+      if (value < min[axis]) {
+        min[axis] = value
+        minVertices[axis] = i
+      }
+      if (value > max[axis]) {
+        max[axis] = value
+        maxVertices[axis] = i
+      }
+    }
+  }
+
+  const innerRadius = sphere.radius * (1 - BOUNDS_MARGIN_RATIO)
+  for (let i = 0; i < position.count; i++) {
+    vertex.fromBufferAttribute(position, i)
+    if (vertex.distanceTo(sphere.center) > innerRadius) result.add(i)
+  }
+  for (const i of [...minVertices, ...maxVertices]) result.add(i)
+
+  return result
+}
+
+/**
+ * コンパクション後に残す頂点の番号を、新しい並び順で返す
+ *
+ * @returns 新しい頂点番号から元の頂点番号への対応表。範囲外のインデックスを含む場合は null
+ */
+function listKeptVertices(
+  position: BufferAttribute | InterleavedBufferAttribute,
+  indexAttr: BufferAttribute,
+  preserveBounds: boolean,
+): Uint32Array | null {
+  const usedFlags = markReferencedVertices(indexAttr, position.count)
+  if (!usedFlags) return null
+
+  const boundsVertices = preserveBounds
+    ? collectBoundsVertices(position)
+    : new Set<number>()
+  const newToOld = [...boundsVertices]
+  for (let i = 0; i < position.count; i++) {
+    if (usedFlags[i] === 1 && !boundsVertices.has(i)) newToOld.push(i)
+  }
+  return Uint32Array.from(newToOld)
+}
+
+/**
+ * `compactIndexedGeometry` で取り除ける頂点の数を返す
  *
  * インデックスが無い・空・範囲外を含むジオメトリは、描画範囲を正しく決められないため 0 を返す。
  *
  * @param geometry - 対象のジオメトリ
+ * @param options - `compactIndexedGeometry` に渡すものと同じオプション
  */
-export function countUnreferencedVertices(geometry: BufferGeometry): number {
-  const vertexCount = geometry.getAttribute('position')?.count ?? 0
+export function countRemovableVertices(
+  geometry: BufferGeometry,
+  options: CompactGeometryOptions = {},
+): number {
+  const position = geometry.getAttribute('position')
   const indexAttr = geometry.index
-  if (!indexAttr || indexAttr.count === 0 || vertexCount === 0) return 0
+  if (!position?.count || !indexAttr?.count) return 0
 
-  const referenced = markReferencedVertices(indexAttr, vertexCount)
-  return referenced ? vertexCount - referenced.usedCount : 0
+  const kept = listKeptVertices(
+    position,
+    indexAttr,
+    options.preserveBounds === true,
+  )
+  return kept ? position.count - kept.length : 0
 }
 
 /**
@@ -145,42 +228,34 @@ export function compactIndexedGeometry(
     return createEmptyCompactedGeometry(geometry, preserveMorphAttributes)
   }
 
-  const referenced = markReferencedVertices(indexAttr, vertexCount)
-  if (!referenced) {
+  const newToOld = listKeptVertices(
+    positionAttr,
+    indexAttr,
+    options.preserveBounds === true,
+  )
+  if (!newToOld) {
     // 不正なインデックスが含まれる場合は安全にフォールバック
     return cloneWithMorphOption(geometry, preserveMorphAttributes)
   }
-  const { usedFlags, usedCount } = referenced
 
   // 全頂点が使用されている場合でも、InterleavedBufferAttribute を含む場合は
   // 後続のマージ処理に備えて通常の BufferAttribute へ展開しない場合のみ clone を返す。
   // 未使用頂点がないときは clone で十分。
-  if (usedCount === vertexCount) {
+  if (newToOld.length === vertexCount) {
     return cloneWithMorphOption(geometry, preserveMorphAttributes)
   }
 
-  // 元の頂点順を保ったまま旧→新・新→旧の対応表を構築
   const oldToNew = new Int32Array(vertexCount).fill(-1)
-  // 境界用の頂点は、位置以外の属性（スキンウェイト等）を元の頂点 0 から写す。
-  // 属性を共有するプリミティブ同士なら、どれも同じ値になる
-  const boundsVertexCount = options.preserveBounds ? BOUNDS_VERTEX_COUNT : 0
-  const newVertexCount = boundsVertexCount + usedCount
-  const newToOld = new Uint32Array(newVertexCount)
-  let nextNewIdx = boundsVertexCount
-  for (let oldIdx = 0; oldIdx < vertexCount; oldIdx++) {
-    if (usedFlags[oldIdx] === 1) {
-      oldToNew[oldIdx] = nextNewIdx
-      newToOld[nextNewIdx] = oldIdx
-      nextNewIdx++
-    }
-  }
+  newToOld.forEach((oldIdx, newIdx) => {
+    oldToNew[oldIdx] = newIdx
+  })
 
   const newGeometry = new BufferGeometry()
   newGeometry.name = geometry.name
   newGeometry.userData = { ...geometry.userData }
 
   // 65535 頂点以下なら最大インデックスは 65534 以下のため Uint16Array に収まる
-  const IndexArrayCtor = newVertexCount <= 65535 ? Uint16Array : Uint32Array
+  const IndexArrayCtor = newToOld.length <= 65535 ? Uint16Array : Uint32Array
   const remappedIndices = new IndexArrayCtor(indexCount)
   for (let i = 0; i < indexCount; i++) {
     remappedIndices[i] = oldToNew[indexAttr.getX(i)]
@@ -196,7 +271,10 @@ export function compactIndexedGeometry(
 
   applyMorphAttributes(geometry, newGeometry, newToOld, preserveMorphAttributes)
 
-  if (options.preserveBounds) applyBounds(geometry, newGeometry)
+  if (options.preserveBounds) {
+    newGeometry.boundingBox = geometry.boundingBox?.clone() ?? null
+    newGeometry.boundingSphere = geometry.boundingSphere?.clone() ?? null
+  }
 
   for (const group of geometry.groups) {
     newGeometry.addGroup(group.start, group.count, group.materialIndex)
@@ -204,37 +282,6 @@ export function compactIndexedGeometry(
   newGeometry.setDrawRange(geometry.drawRange.start, geometry.drawRange.count)
 
   return newGeometry
-}
-
-/**
- * 先頭の `BOUNDS_VERTEX_COUNT` 頂点を元の境界ボックスの隅へ置き、計算済みの境界も引き継ぐ
- *
- * 隅の頂点はモーフで動かさない。
- */
-function applyBounds(source: BufferGeometry, target: BufferGeometry): void {
-  const { min, max } = new Box3().setFromBufferAttribute(
-    source.getAttribute('position') as BufferAttribute,
-  )
-  const placeAtCorners = (
-    position: BufferAttribute | InterleavedBufferAttribute,
-  ) => {
-    position.setXYZ(0, min.x, min.y, min.z)
-    position.setXYZ(1, max.x, max.y, max.z)
-  }
-
-  placeAtCorners(target.getAttribute('position'))
-  if (target.morphTargetsRelative) {
-    for (const morphList of Object.values(target.morphAttributes)) {
-      for (const { array, itemSize } of morphList) {
-        array.fill(0, 0, BOUNDS_VERTEX_COUNT * itemSize)
-      }
-    }
-  } else {
-    target.morphAttributes.position?.forEach(placeAtCorners)
-  }
-
-  target.boundingBox = source.boundingBox?.clone() ?? null
-  target.boundingSphere = source.boundingSphere?.clone() ?? null
 }
 
 function applyMorphAttributes(

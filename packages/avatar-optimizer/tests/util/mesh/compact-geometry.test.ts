@@ -7,7 +7,7 @@ import {
 import { describe, expect, it } from 'vitest'
 import {
   compactIndexedGeometry,
-  countUnreferencedVertices,
+  countRemovableVertices,
 } from '../../../src/util/mesh/compact-geometry'
 
 describe('compactIndexedGeometry', () => {
@@ -364,45 +364,56 @@ describe('compactIndexedGeometry', () => {
 })
 
 describe('compactIndexedGeometry の preserveBounds', () => {
-  it('元の境界ボックスの隅を先頭の 2 頂点として残し、インデックスからは参照しない', () => {
+  it('境界を決めている頂点を先頭に並べて残し、残りの参照されない頂点を取り除く', () => {
+    const positions = [
+      [0.1, 0.1, 0.1], // 0: 最初に見る頂点なので、境界球の始点になる
+      [0.2, 0.1, 0.1], // 1: 球を広げる（参照もされる）
+      [0.1, 0.1, 0.1], // 2: 境界に関わらず、参照もされない
+      [-5, 0, 0], // 3: 球を広げる
+      [5, 0, 0], // 4: 球を広げる
+      [1, 1, 1], // 5: 参照される
+      [0, 4, 0], // 6: 球の内側だが、Y の最大
+      [0, 0, 0], // 7: 境界に関わらず、参照もされない
+      [0, -4, -4], // 8: 球を広げる
+      [1, 0, 2], // 9: Z の最大（参照もされる）
+      [0, -3.9, -3.8], // 10: 球の内側だが、縁の近く
+    ]
     const geometry = new BufferGeometry()
     geometry.setAttribute(
       'position',
-      new BufferAttribute(
-        new Float32Array([-5, 0, 1, 1, 2, 3, 2, 3, 4, 3, 2, 3, 0, 9, -7]),
-        3,
-      ),
+      new BufferAttribute(new Float32Array(positions.flat()), 3),
     )
+    const originalIndices = Float32Array.from(positions.keys())
     geometry.setAttribute(
-      'uv',
-      new BufferAttribute(
-        new Float32Array([0.5, 0.6, 1, 1, 2, 2, 3, 3, 4, 4]),
-        2,
-      ),
+      'originalIndex',
+      new BufferAttribute(originalIndices, 1),
     )
     geometry.morphAttributes.position = [
-      new BufferAttribute(new Float32Array(5 * 3).fill(1), 3),
+      new BufferAttribute(
+        Float32Array.from(positions.flatMap((_, i) => [i, 0, 0])),
+        3,
+      ),
     ]
     geometry.morphTargetsRelative = true
-    geometry.setIndex([1, 2, 3])
+    geometry.setIndex([1, 5, 9])
 
     const compacted = compactIndexedGeometry(geometry, { preserveBounds: true })
 
-    expect(Array.from(compacted.getAttribute('position').array)).toEqual([
-      -5, 0, -7, 3, 9, 4, 1, 2, 3, 2, 3, 4, 3, 2, 3,
-    ])
-    // 隅の頂点はモーフで動かない
-    expect(Array.from(compacted.morphAttributes.position[0].array)).toEqual([
-      0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    ])
-    // 位置とモーフ以外は元の頂点 0 の値
-    expect(compacted.getAttribute('uv').getX(0)).toBeCloseTo(0.5)
-    expect(compacted.getAttribute('uv').getY(1)).toBeCloseTo(0.6)
-    expect(Array.from(compacted.index!.array)).toEqual([2, 3, 4])
+    const expected = [0, 1, 3, 4, 8, 10, 6, 9, 5]
+    expect(Array.from(compacted.getAttribute('originalIndex').array)).toEqual(
+      expected,
+    )
+    expect(Array.from(compacted.getAttribute('position').array)).toEqual(
+      Array.from(new Float32Array(expected.flatMap((i) => positions[i]))),
+    )
+    expect(Array.from(compacted.morphAttributes.position[0].array)).toEqual(
+      expected.flatMap((i) => [i, 0, 0]),
+    )
+    expect(Array.from(compacted.index!.array)).toEqual([1, 8, 7])
   })
 })
 
-describe('countUnreferencedVertices', () => {
+describe('countRemovableVertices', () => {
   function createGeometry(indices: number[] | null): BufferGeometry {
     const geometry = new BufferGeometry()
     geometry.setAttribute(
@@ -416,15 +427,21 @@ describe('countUnreferencedVertices', () => {
   }
 
   it('インデックスから参照されない頂点の数を返す', () => {
-    expect(countUnreferencedVertices(createGeometry([0, 1, 0]))).toBe(2)
-    expect(countUnreferencedVertices(createGeometry([0, 1, 2, 2, 1, 3]))).toBe(
-      0,
-    )
+    expect(countRemovableVertices(createGeometry([0, 1, 0]))).toBe(2)
+    expect(countRemovableVertices(createGeometry([0, 1, 2, 2, 1, 3]))).toBe(0)
+  })
+
+  it('preserveBounds のときは、境界のために残す頂点を数えない', () => {
+    const geometry = createGeometry([0, 1, 0])
+    geometry.getAttribute('position').setXYZ(2, 1, 2, 3)
+    geometry.getAttribute('position').setXYZ(3, 0.5, 1, 1.5)
+    expect(countRemovableVertices(geometry)).toBe(2)
+    expect(countRemovableVertices(geometry, { preserveBounds: true })).toBe(1)
   })
 
   it('インデックスが無い・空・範囲外を含む場合は 0 を返す', () => {
-    expect(countUnreferencedVertices(createGeometry(null))).toBe(0)
-    expect(countUnreferencedVertices(createGeometry([]))).toBe(0)
-    expect(countUnreferencedVertices(createGeometry([0, 1, 99]))).toBe(0)
+    expect(countRemovableVertices(createGeometry(null))).toBe(0)
+    expect(countRemovableVertices(createGeometry([]))).toBe(0)
+    expect(countRemovableVertices(createGeometry([0, 1, 99]))).toBe(0)
   })
 })
