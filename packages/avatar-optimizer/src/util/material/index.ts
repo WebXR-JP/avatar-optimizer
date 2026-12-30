@@ -132,28 +132,77 @@ export function groupMaterialInfos(
   materialInfos: MaterialInfo[],
 ): MaterialInfoGroup[] {
   return RENDER_MODE_ORDER.flatMap((renderMode) =>
-    [false, true].flatMap((doubleSided) =>
-      groupByMatcap(
-        materialInfos.filter(
-          (info) =>
-            info.renderMode === renderMode &&
-            isDoubleSidedMaterial(info.material) === doubleSided,
-        ),
-      ).map((group, matcapIndex) => ({
+    [false, true]
+      .flatMap((doubleSided) =>
+        groupByMatcap(
+          materialInfos.filter(
+            (info) =>
+              info.renderMode === renderMode &&
+              isDoubleSidedMaterial(info.material) === doubleSided,
+          ),
+        ).map((group, matcapIndex) => ({
+          ...group,
+          key: getMeshGroupKey(renderMode, doubleSided, matcapIndex),
+          renderMode,
+          doubleSided,
+        })),
+      )
+      // 作者の指定した順を優先し、同じ値なら 片面 → 両面、マットキャップの順のままにする
+      .sort(
+        (a, b) =>
+          getSourceRenderOrder(a.materialInfos) -
+          getSourceRenderOrder(b.materialInfos),
+      )
+      .map((group, groupIndex, groups) => ({
         ...group,
-        key: getMeshGroupKey(renderMode, doubleSided, matcapIndex),
-        renderMode,
-        doubleSided,
+        renderOrder: getGroupRenderOrder(renderMode, groupIndex, groups.length),
       })),
-    ),
   )
 }
 
 /**
- * レンダーモードに対応する renderOrder
+ * 統合前のメッシュに付いている renderOrder のうち、最も小さい値
  *
- * 再読み込み時に MToonAtlasLoaderPlugin が付ける値と同じにして、
- * 最適化直後と再読み込み後で半透明の描画順が変わらないようにする
+ * three-vrm は作者の指定（VRM0 の renderQueue、VRM1 の renderQueueOffsetNumber）を
+ * メッシュの renderOrder に写すので、グループどうしの順を決めるのに使う
+ */
+function getSourceRenderOrder(materialInfos: MaterialInfo[]): number {
+  const renderOrders = materialInfos.flatMap((info) =>
+    info.meshes.map((mesh) => mesh.renderOrder),
+  )
+  return renderOrders.length > 0 ? Math.min(...renderOrders) : 0
+}
+
+/**
+ * グループの本体メッシュに付ける renderOrder
+ *
+ * 半透明は renderOrder が同じだと three.js が奥行きで並べ替え、カメラの向きで
+ * 重なり順が入れ替わる。そこで同じレンダーモードの中ではグループの順に値を増やす。
+ *
+ * - 最後のグループを起点の値に置き、前のグループほど小さくする。起点より大きくすると、
+ *   手前にあるガラスなど renderOrder が 0 の半透明より後に描かれ、
+ *   それが書いた深度に隠れてアバターの一部が消える
+ * - 差は 1 未満なので、深度書き込みあり → なしの順と、輪郭線（本体 - 1）→ 本体の順は
+ *   グループの数によらず保たれる
+ *
+ * @param groupIndex - 同じレンダーモードの中で何番目のグループか（0 始まり）
+ * @param groupCount - 同じレンダーモードのグループの数
+ */
+function getGroupRenderOrder(
+  renderMode: RenderMode,
+  groupIndex: number,
+  groupCount: number,
+): number {
+  const base = getRenderOrderForMode(renderMode)
+  const isTransparent =
+    renderMode === 'transparent' || renderMode === 'transparentZWrite'
+  return isTransparent
+    ? base - (groupCount - 1 - groupIndex) / groupCount
+    : base
+}
+
+/**
+ * レンダーモードに対応する renderOrder の起点（three-vrm と同じ規則）
  */
 export function getRenderOrderForMode(
   renderMode: import('./types').RenderMode,

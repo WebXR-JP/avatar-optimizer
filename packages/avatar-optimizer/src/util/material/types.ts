@@ -165,6 +165,8 @@ export interface MaterialInfoGroup {
   matcapTexture: Texture | null
   /** グループに属するマテリアルの情報 */
   materialInfos: MaterialInfo[]
+  /** グループの本体メッシュに付ける renderOrder */
+  renderOrder: number
 }
 
 /**
@@ -196,6 +198,8 @@ export interface MeshGroup {
   outlineMesh?: Mesh
   /** アウトライン用MToonAtlasMaterial */
   outlineMaterial?: MToonAtlasMaterialLike
+  /** 本体メッシュに付ける renderOrder（統合から除外したメッシュにも同じ値を付ける） */
+  renderOrder: number
 }
 
 /**

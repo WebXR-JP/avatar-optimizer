@@ -11,6 +11,7 @@ import
   GLTFWriter,
   MTOON_ATLAS_EXTENSION_NAME,
   MToonAtlasExtensionSchema,
+  MToonAtlasPrimitiveExtensionSchema,
   OutlineWidthMode,
 } from './types'
 
@@ -1170,6 +1171,13 @@ export class MToonAtlasExporterPlugin
     for (const primitive of meshDef.primitives)
     {
       primitive.material = materialIndex
+
+      // renderOrder は glTF に保存されないので、描画順が見た目に影響する半透明だけ記録する
+      if (material.transparent)
+      {
+        const extension: MToonAtlasPrimitiveExtensionSchema = { renderOrder: mesh.renderOrder }
+        primitive.extensions = { ...primitive.extensions, [MTOON_ATLAS_EXTENSION_NAME]: extension }
+      }
 
       // スロット属性の確認
       // beforeParseで属性名を'mtoon_material_slot'にリネーム済みなので、

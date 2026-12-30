@@ -12,6 +12,7 @@ import
   GLTFParser,
   MTOON_ATLAS_EXTENSION_NAME,
   MToonAtlasExtensionSchema,
+  MToonAtlasPrimitiveExtensionSchema,
 } from './types'
 
 /** カラーデータとして扱うアトラススロット（sRGB） */
@@ -190,12 +191,11 @@ export class MToonAtlasLoaderPlugin
   }
 
   /**
-   * 半透明メッシュの描画順を three-vrm と同じ規則に揃える
+   * 半透明メッシュの描画順を復元する
    *
-   * three-vrm は MToon の半透明を「深度書き込みあり（transparentWithZWrite）は 0、
-   * なしは 19」の renderOrder で描き、深度を書くものを先に描く。renderOrder は
-   * glTF に保存されないため、再読み込み時にここで同じ規則を適用する
-   * （値の定義と three-vrm との差分は render-order.ts を参照）
+   * renderOrder は glTF に保存されないため、エクスポーターが拡張に記録した値を使う。
+   * 記録の無いファイルには three-vrm と同じ規則（深度書き込みありは 0、なしは 19）を
+   * 適用する（render-order.ts を参照）
    */
   public afterRoot(gltf: GLTF): Promise<void> | null
   {
@@ -207,9 +207,21 @@ export class MToonAtlasLoaderPlugin
         : object.material
       if (!material || !('isMToonAtlasMaterial' in material)) return
       if (!material.transparent) return
-      object.renderOrder = getMToonRenderOrder(material)
+      object.renderOrder = this.getSavedRenderOrder(object) ?? getMToonRenderOrder(material)
     })
     return null
+  }
+
+  /**
+   * メッシュの元になったプリミティブから、保存された renderOrder を取得する
+   */
+  private getSavedRenderOrder(mesh: Mesh): number | undefined
+  {
+    const reference = this.parser.associations.get(mesh)
+    const primitive = this.parser.json.meshes?.[reference?.meshes]?.primitives[reference?.primitives]
+    const extension: MToonAtlasPrimitiveExtensionSchema | undefined =
+      primitive?.extensions?.[MTOON_ATLAS_EXTENSION_NAME]
+    return typeof extension?.renderOrder === 'number' ? extension.renderOrder : undefined
   }
 
   /**

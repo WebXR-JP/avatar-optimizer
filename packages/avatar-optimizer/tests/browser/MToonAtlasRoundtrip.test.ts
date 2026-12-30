@@ -174,7 +174,11 @@ describe('MToonAtlas Roundtrip', () => {
           : object.material
         if (!(material instanceof MToonAtlasMaterial) || !material.transparent)
           return
-        expect(object.renderOrder).toBe(material.depthWrite ? 0 : 19)
+        // アウトラインは本体より先に描く
+        const bodyOrder = material.depthWrite ? 0 : 19
+        expect(object.renderOrder).toBe(
+          material.isOutline ? bodyOrder - 1 : bodyOrder,
+        )
       })
     })
 

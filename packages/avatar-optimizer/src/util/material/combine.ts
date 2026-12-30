@@ -35,11 +35,7 @@ import {
   type PackedMaterialParameters,
   packMaterialParameters,
 } from '../texture'
-import {
-  getRenderMode,
-  getRenderOrderForMode,
-  groupMaterialInfos,
-} from './index'
+import { getRenderMode, groupMaterialInfos } from './index'
 import type {
   CombinedMeshResult,
   CombineMaterialOptions,
@@ -235,8 +231,7 @@ function processSingleGroup(
       meshesForMerge,
       `CombinedMToonMesh_${groupKey}`,
     )
-    // 半透明の描画順は再読み込み時にローダーが付ける値と揃える
-    combinedMesh.renderOrder = getRenderOrderForMode(renderMode)
+    combinedMesh.renderOrder = group.renderOrder
 
     // アウトラインメッシュの作成（アウトライン対象マテリアルのメッシュのみを含める）
     let outlineMesh: Mesh | undefined
@@ -366,6 +361,7 @@ function combineMToonMaterialsInternal(
         material: result.material,
         outlineMesh: result.outlineMesh,
         outlineMaterial: result.outlineMaterial,
+        renderOrder: group.renderOrder,
       })
 
       // マテリアルスロット情報を統合
