@@ -9,6 +9,7 @@ import { okAsync, ResultAsync } from 'neverthrow'
 import { Scene } from 'three'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { VRMExporterPlugin } from '../exporter'
+import { createSparseMorphTargetPlugin } from '../exporter/sparse-morph-targets'
 import type { ExportVRMError, ExportVRMOptions } from '../types'
 
 /**
@@ -61,6 +62,9 @@ export function exportVRM(
         vrm.springBoneManager?.setInitState()
 
         const exporter = new GLTFExporter()
+
+        // モーフの差分を sparse accessor で書き出す
+        exporter.register(createSparseMorphTargetPlugin)
 
         // MToonAtlasExporterPlugin を登録し、圧縮オプションを設定
         exporter.register((writer) => {
