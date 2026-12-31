@@ -14,6 +14,8 @@
  */
 import { err, errAsync, ok, Result, ResultAsync } from 'neverthrow'
 import {
+  BufferAttribute,
+  BufferGeometry,
   Color,
   ColorSpace,
   DataTexture,
@@ -38,7 +40,14 @@ import {
 } from 'three'
 import type { WebGPURenderer } from 'three/webgpu'
 import type { AtlasRenderer, OptimizationError } from '../../types'
-import { applyDilation, type DilationPlan, planDilation } from './islands'
+import {
+  applyDilation,
+  findThinIslandPixels,
+  getSlotPixelRect,
+  type IslandPlan,
+  planDilation,
+  type ThinIslandPixels,
+} from './islands'
 import { ImageMatrixPair } from './types'
 
 /** 合成時のオプション */
@@ -50,12 +59,12 @@ export interface ComposeImageOptions {
   /** 合成に使うレンダラー。省略時は共有のオフスクリーン WebGLRenderer */
   renderer?: AtlasRenderer
   /**
-   * 島の外側を埋める計画の置き場（キーは解像度）
+   * 細い島を塗り、島の外側を埋める計画の置き場（キーは解像度）
    *
    * 同じ配置・同じ島でスロットの種類ごとに何度も合成するとき、同じ Map を渡すと
    * 島の範囲の描画と計画づくりを 1 回で済ませられる
    */
-  dilationPlans?: Map<string, DilationPlan>
+  dilationPlans?: Map<string, IslandPlan>
 }
 
 /** アトラス合成処理で共有するオフスクリーン WebGLRenderer */
@@ -162,38 +171,42 @@ function composeWithWebGL(
   }
 
   // 2. シーン・カメラ・共有ジオメトリ・オフスクリーンレンダーターゲットをセットアップ
-  const { scene, camera, geometry, restoreColorSpaces } = setupScene(layers)
+  const { scene, camera, geometries, restoreColorSpaces } = setupScene(layers)
   const renderTarget = new WebGLRenderTarget(width, height)
   const restoreState = saveRendererState(renderer)
 
   try {
-    // 3. WebGLRenderTarget に描画
     renderer.setRenderTarget(renderTarget)
     // 透明背景でクリア（alpha = 0）
     renderer.setClearColor(0x000000, 0)
-    renderer.clear()
-    renderer.render(scene, camera)
 
-    // 4. ピクセルデータを読み取りテクスチャを作成（WebGL は行 0 = 下端 = v0）
-    const pixels = new Uint8Array(width * height * 4)
-    renderer.readRenderTargetPixels(renderTarget, 0, 0, width, height, pixels)
+    // 描画してピクセルデータを読み取る（WebGL は行 0 = 下端 = v0）
+    const renderPixels = (target: Scene): Uint8Array => {
+      renderer.clear()
+      renderer.render(target, camera)
+      const pixels = new Uint8Array(width * height * 4)
+      renderer.readRenderTargetPixels(renderTarget, 0, 0, width, height, pixels)
+      return pixels
+    }
 
-    // 5. UV の島だけ描いたレイヤーは、島の外側を縁の色で埋める
+    // 3. UV の島だけ描くレイヤーがあれば、塗られない細い島と島の外側を埋める計画を作る
+    let plan: IslandPlan | undefined
     if (hasIslandLayers(layers)) {
       const planKey = `${width}x${height}`
-      let plan = options.dilationPlans?.get(planKey)
+      plan = options.dilationPlans?.get(planKey)
       if (!plan) {
         const maskScene = createIslandMaskScene(layers)
-        renderer.clear()
-        renderer.render(maskScene, camera)
+        const mask = renderPixels(maskScene)
         disposeIslandMaskScene(maskScene)
-        const mask = new Uint8Array(width * height * 4)
-        renderer.readRenderTargetPixels(renderTarget, 0, 0, width, height, mask)
-        plan = planIslandDilation(mask, layers, width, height)
+        plan = planIslands(mask, layers, width, height)
         options.dilationPlans?.set(planKey, plan)
       }
-      applyDilation(pixels, plan)
+      geometries.push(...addThinIslandMeshes(scene, plan, width, height))
     }
+
+    // 4. 描画してテクスチャを作成し、島の外側を縁の色で埋める
+    const pixels = renderPixels(scene)
+    plan?.dilations.forEach((dilation) => applyDilation(pixels, dilation))
 
     return ok(createAtlasTexture(pixels, width, height, colorSpace))
   } catch (error) {
@@ -211,7 +224,7 @@ function composeWithWebGL(
       restoreState()
     }
 
-    disposeScene(scene, geometry)
+    disposeScene(scene, geometries)
     renderTarget.dispose()
     restoreColorSpaces()
     disposeLayers(layers)
@@ -245,65 +258,61 @@ function composeWithWebGPU(
         )
         .filter((tex): tex is Texture => tex !== null)
 
-      const { scene, camera, geometry, restoreColorSpaces } =
+      const { scene, camera, geometries, restoreColorSpaces } =
         setupScene(uploadable)
       const renderTarget = new RenderTarget(width, height)
-      const restoreState = saveRendererState(renderer)
 
       try {
-        renderer.setRenderTarget(renderTarget)
-        renderer.setClearColor(0x000000, 0)
-        renderer.clear()
-        renderer.render(scene, camera)
-
-        const raw = (await renderer.readRenderTargetPixelsAsync(
-          renderTarget,
-          0,
-          0,
-          width,
-          height,
-        )) as Uint8Array
-
         const isWebGPUBackend =
           (renderer.backend as { isWebGPUBackend?: boolean })
             .isWebGPUBackend === true
-        const toWebGLRowOrder = (data: Uint8Array) =>
-          isWebGPUBackend
+
+        // 描画してピクセルデータを読み取り、WebGL と同じ行順（行 0 = v0）にそろえる。
+        // 読み戻しを待つ間にアプリの描画ループが同じレンダラーを使うことがあるので、
+        // 描画先とクリア色は描画のたびに設定し、待つ前に元へ戻す
+        const renderPixels = async (target: Scene): Promise<Uint8Array> => {
+          const restoreState = saveRendererState(renderer)
+          try {
+            renderer.setRenderTarget(renderTarget)
+            renderer.setClearColor(0x000000, 0)
+            renderer.clear()
+            renderer.render(target, camera)
+          } finally {
+            restoreState()
+          }
+          const data = (await renderer.readRenderTargetPixelsAsync(
+            renderTarget,
+            0,
+            0,
+            width,
+            height,
+          )) as Uint8Array
+          return isWebGPUBackend
             ? flipRows(data, width, height)
             : new Uint8Array(data.buffer, data.byteOffset, width * height * 4)
-        const pixels = toWebGLRowOrder(raw)
+        }
 
-        // UV の島だけ描いたレイヤーは、島の外側を縁の色で埋める
+        // UV の島だけ描くレイヤーがあれば、塗られない細い島と島の外側を埋める計画を作る
+        let plan: IslandPlan | undefined
         if (hasIslandLayers(uploadable)) {
           const planKey = `${width}x${height}`
-          let plan = options.dilationPlans?.get(planKey)
+          plan = options.dilationPlans?.get(planKey)
           if (!plan) {
             const maskScene = createIslandMaskScene(uploadable)
-            renderer.clear()
-            renderer.render(maskScene, camera)
+            const mask = await renderPixels(maskScene)
             disposeIslandMaskScene(maskScene)
-            const rawMask = (await renderer.readRenderTargetPixelsAsync(
-              renderTarget,
-              0,
-              0,
-              width,
-              height,
-            )) as Uint8Array
-            plan = planIslandDilation(
-              toWebGLRowOrder(rawMask),
-              uploadable,
-              width,
-              height,
-            )
+            plan = planIslands(mask, uploadable, width, height)
             options.dilationPlans?.set(planKey, plan)
           }
-          applyDilation(pixels, plan)
+          geometries.push(...addThinIslandMeshes(scene, plan, width, height))
         }
+
+        const pixels = await renderPixels(scene)
+        plan?.dilations.forEach((dilation) => applyDilation(pixels, dilation))
 
         return createAtlasTexture(pixels, width, height, colorSpace)
       } finally {
-        restoreState()
-        disposeScene(scene, geometry)
+        disposeScene(scene, geometries)
         renderTarget.dispose()
         restoreColorSpaces()
         wrappers.forEach((tex) => tex.dispose())
@@ -384,6 +393,7 @@ function setupScene(layers: ImageMatrixPair[]) {
     }
   }
 
+  // scene.children はレイヤーと同じ並びになる（addThinIslandMeshes が前提にする）
   for (const layer of layers) {
     scene.add(createLayerMesh(layer, geometry))
   }
@@ -394,17 +404,20 @@ function setupScene(layers: ImageMatrixPair[]) {
     }
   }
 
-  return { scene, camera, geometry, restoreColorSpaces }
+  // 合成後に破棄するジオメトリ（layer.islands は呼び出し側の所有物なので含めない）
+  const geometries: BufferGeometry[] = [geometry]
+
+  return { scene, camera, geometries, restoreColorSpaces }
 }
 
-/** シーン内のレイヤー用マテリアルと共有ジオメトリを破棄する */
-function disposeScene(scene: Scene, geometry: PlaneGeometry): void {
+/** シーン内のレイヤー用マテリアルと、合成のために作ったジオメトリを破棄する */
+function disposeScene(scene: Scene, geometries: BufferGeometry[]): void {
   scene.traverse((obj) => {
     if (obj instanceof Mesh && obj.material instanceof MeshBasicMaterial) {
       obj.material.dispose()
     }
   })
-  geometry.dispose()
+  geometries.forEach((geometry) => geometry.dispose())
 }
 
 /** 入力レイヤーのテクスチャを破棄する（GPU 上のコピーを解放する） */
@@ -562,26 +575,87 @@ function disposeIslandMaskScene(scene: Scene): void {
 }
 
 /**
- * 島を持つレイヤーのスロット内で、島の外側の画素を縁の色で埋める計画を作る
+ * 細い島が通る画素を塗るメッシュを、レイヤーと同じマテリアルでシーンに足す
+ *
+ * @param scene - setupScene で作ったシーン（子の並びはレイヤーと同じ）
+ * @returns 足したメッシュのジオメトリ（呼び出し側で破棄する）
+ */
+function addThinIslandMeshes(
+  scene: Scene,
+  plan: IslandPlan,
+  width: number,
+  height: number,
+): BufferGeometry[] {
+  const layerMeshes = scene.children as Mesh[]
+  const thinMeshes = plan.thinPixels.flatMap((thinPixels, layerIndex) =>
+    thinPixels && thinPixels.pixels.length > 0
+      ? new Mesh(
+          createThinPixelGeometry(thinPixels, width, height),
+          layerMeshes[layerIndex].material,
+        )
+      : [],
+  )
+  thinMeshes.forEach((mesh) => scene.add(mesh))
+  return thinMeshes.map((mesh) => mesh.geometry)
+}
+
+/**
+ * 画素ごとに、その画素だけを覆う板を並べたジオメトリを作る
+ *
+ * 板の 4 頂点の UV は同じ位置にする。UV の変化が無いのでミップマップは最も細かい
+ * 段が使われ、縮小で島の外の背景色が混ざらない
+ */
+function createThinPixelGeometry(
+  { pixels, uvs }: ThinIslandPixels,
+  width: number,
+  height: number,
+): BufferGeometry {
+  const positions = new Float32Array(pixels.length * 4 * 3)
+  const cornerUvs = new Float32Array(pixels.length * 4 * 2)
+  const indices = new Uint32Array(pixels.length * 6)
+  pixels.forEach((pixel, i) => {
+    const x = pixel % width
+    const y = (pixel - x) / width
+    for (let corner = 0; corner < 4; corner++) {
+      const vertex = i * 4 + corner
+      positions[vertex * 3] = (x + (corner & 1)) / width
+      positions[vertex * 3 + 1] = (y + (corner >> 1)) / height
+      cornerUvs[vertex * 2] = uvs[i * 2]
+      cornerUvs[vertex * 2 + 1] = uvs[i * 2 + 1]
+    }
+    indices.set(
+      [0, 1, 2, 1, 3, 2].map((corner) => i * 4 + corner),
+      i * 6,
+    )
+  })
+
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(positions, 3))
+  geometry.setAttribute('uv', new BufferAttribute(cornerUvs, 2))
+  geometry.setIndex(new BufferAttribute(indices, 1))
+  return geometry
+}
+
+/**
+ * 島を持つレイヤーについて、描画だけでは塗られない細い島の画素と、
+ * 島の外側の画素を縁の色で埋める計画を作る
  *
  * @param mask - 島の範囲を白で描いた結果（行 0 = v=0）
  */
-function planIslandDilation(
+function planIslands(
   mask: Uint8Array,
   layers: ImageMatrixPair[],
   width: number,
   height: number,
-): DilationPlan {
+): IslandPlan {
   const region = new Int32Array(width * height).fill(-1)
   layers.forEach((layer, layerIndex) => {
     if (!layer.islands) return
-    // 画素の中心がスロットに入る範囲（両端とも round にして、隣のスロットと
-    // 境目の列が重ならないようにする）
-    const { offset, scale } = layer.uvTransform
-    const x0 = Math.max(0, Math.round(offset.x * width))
-    const x1 = Math.min(width, Math.round((offset.x + scale.x) * width))
-    const y0 = Math.max(0, Math.round(offset.y * height))
-    const y1 = Math.min(height, Math.round((offset.y + scale.y) * height))
+    const { x0, x1, y0, y1 } = getSlotPixelRect(
+      layer.uvTransform,
+      width,
+      height,
+    )
     for (let y = y0; y < y1; y++) {
       region.fill(layerIndex, y * width + x0, y * width + x1)
     }
@@ -592,5 +666,35 @@ function planIslandDilation(
     covered[i] = region[i] >= 0 && mask[i * 4] > 127 ? 1 : 0
   }
 
-  return planDilation(width, height, covered, region, ISLAND_DILATION_PIXELS)
+  const thinPixels = layers.map((layer) =>
+    layer.islands
+      ? findThinIslandPixels(
+          layer.islands,
+          layer.uvTransform,
+          width,
+          height,
+          covered,
+        )
+      : null,
+  )
+
+  // 描画で塗られた島のすぐ外の 1 画素は、バイリニア補間で島の縁の色に混ざる。
+  // 近くの細い島の色が入らないよう、ここだけ先に埋める
+  // （細い島の画素は塗られた画素と隣り合わないので、この範囲には無い）
+  const rim = planDilation(width, height, covered, region, 1)
+  // 残りは細い島の画素も塗られた扱いにして、そこからも外側へ色を広げる
+  for (const thin of thinPixels) {
+    thin?.pixels.forEach((pixel) => {
+      covered[pixel] = 1
+    })
+  }
+  const outer = planDilation(
+    width,
+    height,
+    covered,
+    region,
+    ISLAND_DILATION_PIXELS - 1,
+  )
+
+  return { thinPixels, dilations: [rim, outer] }
 }

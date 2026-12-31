@@ -9,7 +9,7 @@ import {
 } from 'three'
 import { describe, expect, it } from 'vitest'
 import { composeImagesToAtlas } from '../../src/util/texture/composite'
-import type { DilationPlan } from '../../src/util/texture/islands'
+import type { IslandPlan } from '../../src/util/texture/islands'
 import { buildUVIslandGeometry } from '../../src/util/texture/islands'
 
 /**
@@ -59,10 +59,11 @@ function createIslandMesh(): Mesh {
 
 async function compose(
   withIslands: boolean,
-  dilationPlans?: Map<string, DilationPlan>,
+  dilationPlans?: Map<string, IslandPlan>,
+  extraMeshes: Mesh[] = [],
 ): Promise<Uint8Array> {
   const islands = withIslands
-    ? (buildUVIslandGeometry([createIslandMesh()]) ?? undefined)
+    ? (buildUVIslandGeometry([createIslandMesh(), ...extraMeshes]) ?? undefined)
     : undefined
   const result = await composeImagesToAtlas(
     [
@@ -107,8 +108,31 @@ describe('UV の島だけを描いて外側を埋める合成', () => {
     expect(red(pixels, 4, 28)).toBeLessThan(50)
   })
 
+  it('近くに 1 画素より細い島があっても、普通の島のすぐ外は縁の色のまま', async () => {
+    // 島（x < 16）の右の縁から 1 画素あけた x = 17 の画素に収まる島。テクスチャは黒
+    const thinMesh = new Mesh(
+      new BufferGeometry()
+        .setAttribute(
+          'position',
+          new BufferAttribute(new Float32Array(3 * 3), 3),
+        )
+        .setAttribute(
+          'uv',
+          new BufferAttribute(
+            new Float32Array(
+              [17.6, 4.6, 17.9, 4.6, 17.6, 4.9].map((v) => v / ATLAS_SIZE),
+            ),
+            2,
+          ),
+        ),
+    )
+    const pixels = await compose(true, undefined, [thinMesh])
+    expect(red(pixels, 17, 4)).toBeLessThan(50)
+    expect(red(pixels, 16, 4)).toBeGreaterThan(200)
+  })
+
   it('同じ計画の置き場を渡すと 2 回目は計画を使い回し、同じ結果になる', async () => {
-    const dilationPlans = new Map<string, DilationPlan>()
+    const dilationPlans = new Map<string, IslandPlan>()
     const first = await compose(true, dilationPlans)
     expect(dilationPlans.size).toBe(1)
     const second = await compose(true, dilationPlans)

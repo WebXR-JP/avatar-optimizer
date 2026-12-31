@@ -5,8 +5,13 @@
  * 島の縁を参照しても背景は混ざらないが、アトラスへ大きく縮小すると縁の画素に
  * 背景が混ざり、UV の継ぎ目（顔の中央など）に線が出る。
  * そこでアトラスには島の部分だけを描き、島の外側を縁の色で埋める（dilation）
+ *
+ * 島だけを描くと、アトラス上の幅が 1 画素に満たない細い島は画素の中心を 1 つも
+ * 含まず、何も塗られないことがある。そのままだと埋める色の取り元が無く背景の黒が
+ * 残るので、そうした島が通る画素は別に見つけて元テクスチャの色で塗る（thin pixels）
  */
 import { BufferAttribute, BufferGeometry, Mesh } from 'three'
+import type { OffsetScale } from '../../types'
 
 /** UV を 0〜1 の内側とみなす許容誤差 */
 const UV_EPSILON = 1e-3
@@ -81,6 +86,256 @@ export function buildUVIslandGeometry(meshes: Mesh[]): BufferGeometry | null {
     ),
   )
   return result
+}
+
+/** 画素の範囲。x0 と y0 は含み、x1 と y1 は含まない */
+export interface PixelRect {
+  x0: number
+  x1: number
+  y0: number
+  y1: number
+}
+
+/**
+ * スロットに属する画素（中心がスロットに入る画素）の範囲を求める
+ *
+ * 両端とも round にして、隣のスロットと境目の列が重ならないようにする
+ */
+export function getSlotPixelRect(
+  { offset, scale }: OffsetScale,
+  width: number,
+  height: number,
+): PixelRect {
+  return {
+    x0: Math.max(0, Math.round(offset.x * width)),
+    x1: Math.min(width, Math.round((offset.x + scale.x) * width)),
+    y0: Math.max(0, Math.round(offset.y * height)),
+    y1: Math.min(height, Math.round((offset.y + scale.y) * height)),
+  }
+}
+
+/** 細い島が通るのに塗られない画素と、そこへ塗る色の元テクスチャ上の位置 */
+export interface ThinIslandPixels {
+  /** 塗る画素（行 0 = v=0） */
+  pixels: Int32Array
+  /** pixels[i] の色を取る UV。uvs[i * 2] が u、uvs[i * 2 + 1] が v */
+  uvs: Float32Array
+}
+
+/**
+ * 島の三角形が通るのに、自分も隣も塗られていない画素を見つける
+ *
+ * 描画で塗られるのは中心が三角形に入る画素だけなので、1 画素より細い島は抜け落ちる。
+ * 隣が塗られている画素は島の外側を埋める処理（planDilation）で縁の色になるため対象にしない。
+ * 普通の大きさの島の縁までここで塗ると、元テクスチャの背景色を拾って
+ * UV の継ぎ目に線が出るおそれがある。
+ *
+ * 色を取る位置は、三角形のうちその画素に入る部分の重心にする。必ず三角形の内側に
+ * なるので、島の外の背景色を拾いにくい。複数の三角形が通る画素では、
+ * 画素に入る面積が最も大きい三角形を使う。
+ *
+ * @param islands - buildUVIslandGeometry の結果
+ * @param uvTransform - スロットの配置
+ * @param width - アトラスの幅
+ * @param height - アトラスの高さ
+ * @param covered - 画素ごとに描画で塗られていれば 1
+ */
+export function findThinIslandPixels(
+  islands: BufferGeometry,
+  uvTransform: OffsetScale,
+  width: number,
+  height: number,
+  covered: Uint8Array,
+): ThinIslandPixels {
+  const { offset, scale } = uvTransform
+  const slot = getSlotPixelRect(uvTransform, width, height)
+  // スロット自体が 1 画素に満たず、属する画素が無い
+  if (slot.x0 >= slot.x1 || slot.y0 >= slot.y1) {
+    return { pixels: new Int32Array(0), uvs: new Float32Array(0) }
+  }
+
+  const uv = islands.getAttribute('uv')
+  const index = islands.getIndex()
+  const triangleVertexCount = index ? index.count : uv.count
+
+  /** (x, y) も、スロット内の周囲 8 画素も塗られていないか */
+  const isIsolated = (x: number, y: number): boolean => {
+    if (covered[y * width + x]) return false
+    const endY = Math.min(slot.y1 - 1, y + 1)
+    const endX = Math.min(slot.x1 - 1, x + 1)
+    for (let ny = Math.max(slot.y0, y - 1); ny <= endY; ny++) {
+      for (let nx = Math.max(slot.x0, x - 1); nx <= endX; nx++) {
+        if (covered[ny * width + nx]) return false
+      }
+    }
+    return true
+  }
+
+  const found = new Map<number, { area: number; u: number; v: number }>()
+
+  for (let t = 0; t + 2 < triangleVertexCount; t += 3) {
+    // 三角形をアトラスの画素単位の座標 [x0, y0, x1, y1, x2, y2] にする。
+    // スロットの端（v = 1 など）にある島も拾えるよう、スロットの画素の範囲に収める
+    const triangle: number[] = []
+    for (let k = 0; k < 3; k++) {
+      const vertex = index ? index.getX(t + k) : t + k
+      triangle.push(
+        clamp((offset.x + scale.x * uv.getX(vertex)) * width, slot.x0, slot.x1),
+        clamp(
+          (offset.y + scale.y * uv.getY(vertex)) * height,
+          slot.y0,
+          slot.y1,
+        ),
+      )
+    }
+
+    const [minX, maxX] = pixelRange(triangle, 0, slot.x0, slot.x1)
+    const [minY, maxY] = pixelRange(triangle, 1, slot.y0, slot.y1)
+    for (let y = minY; y <= maxY; y++) {
+      // 三角形をこの行で切り取った多角形。必要になるまで作らない
+      let row: number[] | null = null
+      let rowMinX = minX
+      let rowMaxX = maxX
+      for (let x = minX; x <= rowMaxX; x++) {
+        if (x < rowMinX || !isIsolated(x, y)) continue
+        if (!row) {
+          row = clipPolygon(triangle, 1, y, y + 1)
+          ;[rowMinX, rowMaxX] = pixelRange(row, 0, slot.x0, slot.x1)
+          if (x < rowMinX || x > rowMaxX) continue
+        }
+
+        const cell = clipPolygon(row, 0, x, x + 1)
+        if (cell.length === 0) continue
+        const { area, centerX, centerY } = measurePolygon(cell)
+        const pixel = y * width + x
+        const best = found.get(pixel)
+        if (best && best.area >= area) continue
+        found.set(pixel, {
+          area,
+          u: (centerX / width - offset.x) / scale.x,
+          v: (centerY / height - offset.y) / scale.y,
+        })
+      }
+    }
+  }
+
+  return {
+    pixels: Int32Array.from(found.keys()),
+    uvs: Float32Array.from([...found.values()].flatMap(({ u, v }) => [u, v])),
+  }
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+/**
+ * 多角形が通る画素の範囲 [最初, 最後]（どちらも含む）
+ *
+ * @param polygon - 頂点 [x0, y0, x1, y1, ...]。start〜end の中にあること
+ * @param axis - 0 なら x、1 なら y
+ * @param start - 対象の画素の始まり（含む）
+ * @param end - 対象の画素の終わり（含まない）
+ */
+function pixelRange(
+  polygon: number[],
+  axis: 0 | 1,
+  start: number,
+  end: number,
+): [number, number] {
+  let min = Infinity
+  let max = -Infinity
+  for (let i = axis; i < polygon.length; i += 2) {
+    min = Math.min(min, polygon[i])
+    max = Math.max(max, polygon[i])
+  }
+  return [
+    clamp(Math.floor(min), start, end - 1),
+    clamp(Math.floor(max), start, end - 1),
+  ]
+}
+
+/** 多角形を、指定した軸の min〜max の範囲で切り取る。線や点に潰れた多角形も扱う */
+function clipPolygon(
+  polygon: number[],
+  axis: 0 | 1,
+  min: number,
+  max: number,
+): number[] {
+  return clipHalfPlane(clipHalfPlane(polygon, axis, min, 1), axis, max, -1)
+}
+
+/** 多角形のうち (座標 - limit) * sign >= 0 の側を残す */
+function clipHalfPlane(
+  polygon: number[],
+  axis: 0 | 1,
+  limit: number,
+  sign: 1 | -1,
+): number[] {
+  const result: number[] = []
+  for (let i = 0; i < polygon.length; i += 2) {
+    const next = (i + 2) % polygon.length
+    const distance = (polygon[i + axis] - limit) * sign
+    const nextDistance = (polygon[next + axis] - limit) * sign
+    if (distance >= 0) result.push(polygon[i], polygon[i + 1])
+    if (distance * nextDistance < 0) {
+      const t = distance / (distance - nextDistance)
+      result.push(
+        polygon[i] + (polygon[next] - polygon[i]) * t,
+        polygon[i + 1] + (polygon[next + 1] - polygon[i + 1]) * t,
+      )
+    }
+  }
+  return result
+}
+
+/** 多角形の面積と重心。線や点に潰れていれば頂点の平均を重心とする */
+function measurePolygon(polygon: number[]): {
+  area: number
+  centerX: number
+  centerY: number
+} {
+  const [originX, originY] = polygon
+  const count = polygon.length / 2
+  let doubleArea = 0
+  let momentX = 0
+  let momentY = 0
+  let sumX = 0
+  let sumY = 0
+  for (let i = 0; i < polygon.length; i += 2) {
+    const next = (i + 2) % polygon.length
+    const ax = polygon[i] - originX
+    const ay = polygon[i + 1] - originY
+    const bx = polygon[next] - originX
+    const by = polygon[next + 1] - originY
+    const cross = ax * by - bx * ay
+    doubleArea += cross
+    momentX += (ax + bx) * cross
+    momentY += (ay + by) * cross
+    sumX += ax
+    sumY += ay
+  }
+  // 面積（1 画素 = 1）がほぼ 0 だと、重心の割り算の誤差が大きくなる
+  const isDegenerate = Math.abs(doubleArea) < 1e-9
+  return {
+    area: Math.abs(doubleArea) / 2,
+    centerX:
+      originX + (isDegenerate ? sumX / count : momentX / (3 * doubleArea)),
+    centerY:
+      originY + (isDegenerate ? sumY / count : momentY / (3 * doubleArea)),
+  }
+}
+
+/**
+ * 島だけを描いたアトラスを仕上げる計画
+ *
+ * 島と配置だけで決まり、テクスチャの種類（map・normalMap など）によらない
+ */
+export interface IslandPlan {
+  /** 描画だけでは塗られない細い島の画素（レイヤーと同じ並び。島の無いレイヤーは null） */
+  thinPixels: Array<ThinIslandPixels | null>
+  /** 島の外側を埋める計画。thinPixels を塗った後に、この順で使う */
+  dilations: DilationPlan[]
 }
 
 /**
