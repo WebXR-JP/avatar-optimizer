@@ -266,10 +266,10 @@ export function optimizeModel(
       meshesToRemove.forEach((mesh) => mesh.parent?.remove(mesh))
 
       // 各レンダーモードのメッシュをシーンに追加
-      // アウトラインメッシュを先に追加することで、glTF/VRMエクスポート後も
-      // 正しい描画順序を維持（ノードの順序が描画順序に影響するため）
+      // 不透明は renderOrder が保存されないため、アウトラインメッシュを先に追加して
+      // glTF/VRMエクスポート後も描画順序を維持する（ノードの順序が描画順序に影響するため）
+      // 半透明の描画順は追加順によらず、保存される renderOrder で決まる（本体 → アウトライン）
       for (const group of combineResult.groups.values()) {
-        // アウトラインを先に追加（先に描画される = 後ろに表示される）
         if (group.outlineMesh) {
           firstMeshParent.add(group.outlineMesh)
         }

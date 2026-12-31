@@ -102,13 +102,15 @@ describe('Transparent ZWrite roundtrip', () => {
   })
 
   it('should use the same renderOrder before and after roundtrip', () => {
-    const expectedOrder = (mesh: TransparentMesh) =>
-      mesh.depthWrite
+    // どのグループもアウトラインを持つので、本体はアウトライン（起点の値）の直前になる
+    const expectedOrder = (mesh: TransparentMesh) => {
+      const base = mesh.depthWrite
         ? MTOON_TRANSPARENT_ZWRITE_RENDER_ORDER
         : MTOON_TRANSPARENT_RENDER_ORDER
+      return mesh.isOutline ? base : base - 0.5
+    }
     for (const vrm of [optimizedVRM, reloadedVRM]) {
       for (const mesh of collectTransparentMeshes(vrm)) {
-        if (mesh.isOutline) continue
         expect(mesh.renderOrder, mesh.name).toBe(expectedOrder(mesh))
       }
     }

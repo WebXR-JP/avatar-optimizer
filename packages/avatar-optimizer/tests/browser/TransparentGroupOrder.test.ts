@@ -35,16 +35,16 @@ describe('Transparent group order', () => {
     Alicia_wear: { depthWrite: false, doubleSided: true },
   }
 
-  /** 深度書き込みあり → なし、その中で輪郭線 → 本体、その中でグループの順 */
+  /** 深度書き込みあり → なし、その中でグループの順、グループの中は本体 → 輪郭線 */
   const EXPECTED_ORDER = [
-    'transparentZWrite_Outline',
-    'transparentZWrite_doubleSided_Outline',
     'transparentZWrite',
+    'transparentZWrite_Outline',
     'transparentZWrite_doubleSided',
-    'transparent_Outline',
-    'transparent_doubleSided_Outline',
+    'transparentZWrite_doubleSided_Outline',
     'transparent',
+    'transparent_Outline',
     'transparent_doubleSided',
+    'transparent_doubleSided_Outline',
   ].map((key) => `CombinedMToonMesh_${key}`)
 
   /** モデルを囲むカメラの向き（水平 8 方向と、斜め上・斜め下） */
