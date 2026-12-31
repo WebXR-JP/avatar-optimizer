@@ -4,7 +4,7 @@ import { decode as decodePng } from 'fast-png'
 import type { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
 import { MToonAtlasMaterial } from '../MToonAtlasMaterial'
 import { getMToonRenderOrder } from '../render-order'
-import { rememberKtx2Source } from './ktx2-source-cache'
+import { getKtx2Source, isCompressedTexture, rememberKtx2Source } from './ktx2-source-cache'
 import { resolveKtx2Loader, type Ktx2SupportRenderer } from './ktx2-loader'
 import type { MToonAtlasMaterialConstructor } from '../types'
 import
@@ -12,6 +12,7 @@ import
   GLTFParser,
   MTOON_ATLAS_EXTENSION_NAME,
   MToonAtlasExtensionSchema,
+  MToonAtlasPrimitiveExtensionSchema,
 } from './types'
 
 /** カラーデータとして扱うアトラススロット（sRGB） */
@@ -189,15 +190,20 @@ export class MToonAtlasLoaderPlugin
     return this._loadMaterialAsync(materialIndex)
   }
 
+  public async afterRoot(gltf: GLTF): Promise<void>
+  {
+    this.applyTransparentRenderOrder(gltf)
+    await this.rememberMatcapKtx2Sources(gltf)
+  }
+
   /**
-   * 半透明メッシュの描画順を three-vrm と同じ規則に揃える
+   * 半透明メッシュの描画順を復元する
    *
-   * three-vrm は MToon の半透明を「深度書き込みあり（transparentWithZWrite）は 0、
-   * なしは 19」の renderOrder で描き、深度を書くものを先に描く。renderOrder は
-   * glTF に保存されないため、再読み込み時にここで同じ規則を適用する
-   * （値の定義と three-vrm との差分は render-order.ts を参照）
+   * renderOrder は glTF に保存されないため、エクスポーターが拡張に記録した値を使う。
+   * 記録の無いファイルには three-vrm と同じ規則（深度書き込みありは 0、なしは 19）を
+   * 適用する（render-order.ts を参照）
    */
-  public afterRoot(gltf: GLTF): Promise<void> | null
+  private applyTransparentRenderOrder(gltf: GLTF): void
   {
     gltf.scene.traverse((object) =>
     {
@@ -207,9 +213,67 @@ export class MToonAtlasLoaderPlugin
         : object.material
       if (!material || !('isMToonAtlasMaterial' in material)) return
       if (!material.transparent) return
-      object.renderOrder = getMToonRenderOrder(material)
+      object.renderOrder = this.getSavedRenderOrder(object) ?? getMToonRenderOrder(material)
     })
-    return null
+  }
+
+  /**
+   * 通常の MToon が使う KTX2 のマットキャップについて、元のバイナリを記録する
+   *
+   * 通常の MToon のテクスチャは GLTFLoader が読むため、_loadKtx2Texture では記録されない。
+   * マットキャップはアトラス化されず、最適化後も元のテクスチャのまま使われるので、
+   * 元のバイナリが無いと再圧縮も書き出しもできない。
+   * ほかのテクスチャはアトラス化で不要になるため、メモリを増やさないよう記録しない
+   */
+  private async rememberMatcapKtx2Sources(gltf: GLTF): Promise<void>
+  {
+    const matcapSources = new Set<Texture['source']>()
+    gltf.scene.traverse((object) =>
+    {
+      if (!(object instanceof Mesh)) return
+      for (const material of [object.material].flat())
+      {
+        const matcap = (material as { matcapTexture?: Texture | null } | undefined)?.matcapTexture
+        if (matcap && isCompressedTexture(matcap) && !getKtx2Source(matcap))
+        {
+          matcapSources.add(matcap.source)
+        }
+      }
+    })
+    if (matcapSources.size === 0) return
+
+    const { textures, images } = this.parser.json
+    const pending: Promise<void>[] = []
+    // マットキャップ自体は clone されていて登録が無いことがあるため、source が同じテクスチャを探す
+    for (const [texture, reference] of this.parser.associations)
+    {
+      const textureDef = textures?.[reference?.textures]
+      if (!textureDef || !matcapSources.delete(texture.source)) continue
+
+      // VRM の画像は必ず bufferView にある
+      const imageIndex = textureDef.extensions?.KHR_texture_basisu?.source
+      const bufferView = images?.[imageIndex]?.bufferView
+      if (bufferView === undefined) continue
+
+      // getDependency('bufferView') が返すキャッシュは、KTX2Loader.parse がワーカーへ
+      // transfer して空になっている。loadBufferView は毎回 glTF 本体から切り出す
+      pending.push(
+        this.parser.loadBufferView(bufferView).then((data) => rememberKtx2Source(texture, data))
+      )
+    }
+    await Promise.all(pending)
+  }
+
+  /**
+   * メッシュの元になったプリミティブから、保存された renderOrder を取得する
+   */
+  private getSavedRenderOrder(mesh: Mesh): number | undefined
+  {
+    const reference = this.parser.associations.get(mesh)
+    const primitive = this.parser.json.meshes?.[reference?.meshes]?.primitives[reference?.primitives]
+    const extension: MToonAtlasPrimitiveExtensionSchema | undefined =
+      primitive?.extensions?.[MTOON_ATLAS_EXTENSION_NAME]
+    return typeof extension?.renderOrder === 'number' ? extension.renderOrder : undefined
   }
 
   /**

@@ -50,6 +50,19 @@ export interface MToonAtlasExtensionSchema
 }
 
 /**
+ * メッシュのプリミティブに付ける XRIFT_mtoon_atlas のスキーマ
+ */
+export interface MToonAtlasPrimitiveExtensionSchema
+{
+  /**
+   * 半透明メッシュの renderOrder
+   * glTF 標準には描画順が無いため、ここに保存して読み込み時に復元する。
+   * 無い場合（以前のバージョンで書き出したファイル）は透過設定から決める
+   */
+  renderOrder?: number
+}
+
+/**
  * Type definition for GLTF parser/writer context
  * This is a partial definition of GLTFParser/GLTFWriter from three/examples/jsm/loaders/GLTFLoader
  */
@@ -58,6 +71,7 @@ export interface GLTFParser
   json: any
   associations: Map<any, any>
   getDependency: (type: string, index: number) => Promise<any>
+  loadBufferView: (bufferViewIndex: number) => Promise<ArrayBuffer>
   loadTexture: (index: number) => Promise<Texture>
 }
 

@@ -231,7 +231,11 @@ function extractParameterValue(
     case 'rimLightingMix':
       return material.rimLightingMixFactor ?? 1
     case 'matcapColor':
-      return colorToVector3(material.matcapFactor ?? new Color(1, 1, 1))
+      // 統合後は同じグループのマットキャップを全スロットが参照するので、
+      // 持たないマテリアルは黒にして乗らないようにする（matcapFactor の既定値は白）
+      return material.matcapTexture
+        ? colorToVector3(material.matcapFactor ?? new Color(1, 1, 1))
+        : new Vector3(0, 0, 0)
     case 'outlineWidth':
       return material.outlineWidthMode === 'none'
         ? 0

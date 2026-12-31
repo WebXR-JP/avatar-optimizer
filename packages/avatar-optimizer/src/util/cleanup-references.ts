@@ -19,7 +19,7 @@ import {
   type Texture,
 } from 'three'
 import { type AtlasImageMap, MTOON_TEXTURE_SLOTS } from '../types'
-import { getMeshGroupKey, isDoubleSidedMaterial } from './material'
+import { groupMaterialInfos } from './material'
 import type {
   CombinedMeshResult,
   MaterialInfo,
@@ -403,22 +403,16 @@ export function updateVRMFirstPersonAnnotations(
       MeshGroupKey,
       Set<FirstPersonAnnotationType>
     >()
-    for (const info of materialInfos) {
-      for (const mesh of info.meshes) {
+    for (const { key, materialInfos: infos } of groupMaterialInfos(
+      materialInfos,
+    )) {
+      const typeSet = new Set<FirstPersonAnnotationType>()
+      for (const mesh of infos.flatMap((info) => info.meshes)) {
         if (!removedMeshes.has(mesh)) continue
         const type = meshAnnotationTypes.get(mesh)
-        if (!type) continue
-        const groupKey = getMeshGroupKey(
-          info.renderMode,
-          isDoubleSidedMaterial(info.material),
-        )
-        let typeSet = typesByGroupKey.get(groupKey)
-        if (!typeSet) {
-          typeSet = new Set()
-          typesByGroupKey.set(groupKey, typeSet)
-        }
-        typeSet.add(type)
+        if (type) typeSet.add(type)
       }
+      typesByGroupKey.set(key, typeSet)
     }
 
     for (const [groupKey, group] of groups) {

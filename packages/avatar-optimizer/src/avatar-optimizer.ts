@@ -29,7 +29,6 @@ import {
   CombinedMeshResult,
   combineMToonMaterials as combineMeshAndMaterial,
   getMToonMaterialInfoFromObject3D,
-  getRenderOrderForMode,
   isMToonLikeMaterial,
 } from './util/material'
 import {
@@ -242,8 +241,8 @@ export function optimizeModel(
 
         // MToonAtlasMaterialを適用（同じグループのマテリアルを共有）
         mesh.material = group.material
-        // 描画順も統合メッシュと同じ規則にする（再読み込み時のローダーと一致）
-        mesh.renderOrder = getRenderOrderForMode(slotInfo.renderMode)
+        // 描画順も同じグループの統合メッシュと揃える
+        mesh.renderOrder = group.renderOrder
       }
 
       // 元のrootNodeから既存のメッシュを削除
