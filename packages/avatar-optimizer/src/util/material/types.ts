@@ -167,6 +167,8 @@ export interface MaterialInfoGroup {
   materialInfos: MaterialInfo[]
   /** グループの本体メッシュに付ける renderOrder */
   renderOrder: number
+  /** グループの輪郭線のメッシュに付ける renderOrder */
+  outlineRenderOrder: number
 }
 
 /**

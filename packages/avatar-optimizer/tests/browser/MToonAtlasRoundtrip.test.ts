@@ -166,7 +166,7 @@ describe('MToonAtlas Roundtrip', () => {
       expect(after).toEqual(before)
     })
 
-    it('should give non-ZWrite transparent meshes renderOrder 19 like three-vrm', () => {
+    it('should draw transparent outlines right after the body like three-vrm', () => {
       reloadedVRM.scene.traverse((object) => {
         if (!(object instanceof Mesh)) return
         const material = Array.isArray(object.material)
@@ -174,10 +174,10 @@ describe('MToonAtlas Roundtrip', () => {
           : object.material
         if (!(material instanceof MToonAtlasMaterial) || !material.transparent)
           return
-        // アウトラインは本体より先に描く
-        const bodyOrder = material.depthWrite ? 0 : 19
+        // アウトラインを three-vrm と同じ値に置き、本体はその直前に描く
+        const outlineOrder = material.depthWrite ? 0 : 19
         expect(object.renderOrder).toBe(
-          material.isOutline ? bodyOrder - 1 : bodyOrder,
+          material.isOutline ? outlineOrder : outlineOrder - 0.5,
         )
       })
     })

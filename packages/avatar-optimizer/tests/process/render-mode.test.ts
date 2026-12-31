@@ -73,6 +73,7 @@ describe('groupMaterialInfos の renderOrder', () => {
       doubleSided?: boolean
       matcap?: boolean
       renderOrder?: number
+      outline?: boolean
     } = {},
   ): MaterialInfo {
     const material = new MToonMaterial()
@@ -85,8 +86,8 @@ describe('groupMaterialInfos の renderOrder', () => {
     return {
       material,
       meshes: [mesh],
-      hasOutline: false,
-      outlineWidthMode: 'none',
+      hasOutline: options.outline ?? false,
+      outlineWidthMode: options.outline ? 'worldCoordinates' : 'none',
       renderMode,
     }
   }
@@ -117,28 +118,48 @@ describe('groupMaterialInfos の renderOrder', () => {
     expect(getRenderOrders(infos)).toEqual([0, 0, 0, 0])
   })
 
-  it('グループがいくつあっても、深度書き込みあり → なし、輪郭線 → 本体、グループの順を保つ', () => {
+  it('半透明の輪郭線は three-vrm と同じく本体の後に、不透明の輪郭線は先に描く', () => {
+    const orders = groupMaterialInfos(
+      (['opaque', 'transparentZWrite', 'transparent'] as const).map((mode) =>
+        createInfo(mode, { outline: true }),
+      ),
+    ).map((group) => [group.renderOrder, group.outlineRenderOrder])
+
+    expect(orders).toEqual([
+      [0, -1],
+      [
+        MTOON_TRANSPARENT_ZWRITE_RENDER_ORDER - 0.5,
+        MTOON_TRANSPARENT_ZWRITE_RENDER_ORDER,
+      ],
+      [MTOON_TRANSPARENT_RENDER_ORDER - 0.5, MTOON_TRANSPARENT_RENDER_ORDER],
+    ])
+  })
+
+  it('グループがいくつあっても、深度書き込みあり → なし、グループの順、本体 → 輪郭線を保つ', () => {
     // 片面・両面 × マットキャップ 12 種類 = レンダーモードごとに 24 グループ
     const createInfos = (mode: RenderMode) =>
       [false, true].flatMap((doubleSided) =>
         Array.from({ length: 12 }, () =>
-          createInfo(mode, { doubleSided, matcap: true }),
+          createInfo(mode, { doubleSided, matcap: true, outline: true }),
         ),
       )
-    const zwrite = getRenderOrders(createInfos('transparentZWrite'))
-    const plain = getRenderOrders(createInfos('transparent'))
-    expect([zwrite.length, plain.length]).toEqual([24, 24])
+    const groups = groupMaterialInfos([
+      ...createInfos('transparent'),
+      ...createInfos('transparentZWrite'),
+    ])
+    expect(groups).toHaveLength(48)
 
-    // 輪郭線は本体の renderOrder - 1 で描く（combine.ts）
-    const drawOrder = [zwrite, plain].flatMap((bodies) => [
-      ...bodies.map((order) => order - 1),
-      ...bodies,
+    const drawOrder = groups.flatMap((group) => [
+      group.renderOrder,
+      group.outlineRenderOrder,
     ])
     expect(drawOrder).toEqual([...new Set(drawOrder)].sort((a, b) => a - b))
 
     // 起点の値を超えると、手前にあるガラスなどの半透明に隠れて消える
-    expect(zwrite.at(-1)).toBe(MTOON_TRANSPARENT_ZWRITE_RENDER_ORDER)
-    expect(plain.at(-1)).toBe(MTOON_TRANSPARENT_RENDER_ORDER)
+    expect(groups[23].outlineRenderOrder).toBe(
+      MTOON_TRANSPARENT_ZWRITE_RENDER_ORDER,
+    )
+    expect(groups[47].outlineRenderOrder).toBe(MTOON_TRANSPARENT_RENDER_ORDER)
   })
 
   it('作者が renderOrder で指定した順に並べ、キーは並べ替えても変えない', () => {

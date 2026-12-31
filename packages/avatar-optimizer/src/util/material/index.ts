@@ -155,7 +155,12 @@ export function groupMaterialInfos(
       )
       .map((group, groupIndex, groups) => ({
         ...group,
-        renderOrder: getGroupRenderOrder(renderMode, groupIndex, groups.length),
+        ...getGroupRenderOrders(
+          renderMode,
+          groupIndex,
+          groups.length,
+          group.materialInfos.some((info) => info.hasOutline),
+        ),
       })),
   )
 }
@@ -174,31 +179,41 @@ function getSourceRenderOrder(materialInfos: MaterialInfo[]): number {
 }
 
 /**
- * グループの本体メッシュに付ける renderOrder
+ * グループの本体と輪郭線のメッシュに付ける renderOrder
  *
  * 半透明は renderOrder が同じだと three.js が奥行きで並べ替え、カメラの向きで
  * 重なり順が入れ替わる。そこで同じレンダーモードの中ではグループの順に値を増やす。
  *
+ * - グループの中は、three-vrm と同じく本体 → 輪郭線の順に描く。輪郭線を先に描くと、
+ *   半透明の部分（髪の毛先など）に輪郭線の色が透け、輪郭線の書いた深度で
+ *   奥の半透明（眉など）が消える
  * - 最後のグループを起点の値に置き、前のグループほど小さくする。起点より大きくすると、
  *   手前にあるガラスなど renderOrder が 0 の半透明より後に描かれ、
- *   それが書いた深度に隠れてアバターの一部が消える
- * - 差は 1 未満なので、深度書き込みあり → なしの順と、輪郭線（本体 - 1）→ 本体の順は
- *   グループの数によらず保たれる
+ *   それが書いた深度に隠れてアバターの一部が消える。輪郭線があるグループでは
+ *   輪郭線をその値に置き、本体を次に小さい値との中間に置く
+ * - 差は 1 未満なので、深度書き込みあり → なしの順はグループの数によらず保たれる
+ *
+ * 不透明は深度で前後が決まるので、本体は 0 のまま、輪郭線を先に描く
  *
  * @param groupIndex - 同じレンダーモードの中で何番目のグループか（0 始まり）
  * @param groupCount - 同じレンダーモードのグループの数
+ * @param hasOutline - グループに輪郭線を持つマテリアルがあるか
  */
-function getGroupRenderOrder(
+function getGroupRenderOrders(
   renderMode: RenderMode,
   groupIndex: number,
   groupCount: number,
-): number {
+  hasOutline: boolean,
+): Pick<MaterialInfoGroup, 'renderOrder' | 'outlineRenderOrder'> {
   const base = getRenderOrderForMode(renderMode)
-  const isTransparent =
-    renderMode === 'transparent' || renderMode === 'transparentZWrite'
-  return isTransparent
-    ? base - (groupCount - 1 - groupIndex) / groupCount
-    : base
+  if (renderMode !== 'transparent' && renderMode !== 'transparentZWrite') {
+    return { renderOrder: base, outlineRenderOrder: base - 1 }
+  }
+  const last = base - (groupCount - 1 - groupIndex) / groupCount
+  return {
+    renderOrder: hasOutline ? last - 0.5 / groupCount : last,
+    outlineRenderOrder: last,
+  }
 }
 
 /**

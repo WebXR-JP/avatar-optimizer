@@ -265,7 +265,7 @@ function processSingleGroup(
         `CombinedMToonMesh_${groupKey}_Outline`,
       )
       outlineMesh = outlineResult.mesh
-      outlineMesh.renderOrder = combinedMesh.renderOrder - 1
+      outlineMesh.renderOrder = group.outlineRenderOrder
       // 裏面膨張アウトラインがシャドウマップ生成パスで余計な頂点シェーダーを走らせないよう無効化
       outlineMesh.castShadow = false
     }
