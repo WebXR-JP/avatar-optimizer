@@ -90,7 +90,7 @@ function collectUsedBoneIndices(
 /**
  * BufferGeometry の浅い複製を作成する（属性配列自体は共有し、差し替えのみ独立させる）
  */
-function shallowCloneGeometry(geometry: BufferGeometry): BufferGeometry {
+export function shallowCloneGeometry(geometry: BufferGeometry): BufferGeometry {
   const cloned = new BufferGeometry()
   cloned.name = geometry.name
   cloned.setIndex(geometry.index)

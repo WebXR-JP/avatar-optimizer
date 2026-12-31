@@ -13,12 +13,14 @@ import {
 } from 'three'
 import { OptimizationError } from '../../types'
 import { editBufferAttribute } from '../mesh/buffer-attribute'
+import { alignPosedSkins } from './align-posed-skins'
 
 const IDENTITY_TOLERANCE = 1e-6
 
 /**
  * スキンに焼き込まれたメッシュの置き場所（boneWorld·boneInverse·bindMatrix）を返す
  * glTF の IBM が「ボーンワールドの逆 × ノードのワールド」なら、ノードのワールドになる
+ * alignPosedSkins で全ジョイントの補正を揃えた後なので、先頭のジョイントだけを見ればよい
  */
 function getBakedPlacement(mesh: SkinnedMesh): Matrix4 | null {
   const bone = mesh.skeleton?.bones[0]
@@ -95,6 +97,10 @@ export function migrateSkeletonVRM0ToVRM1(
         message: 'SkinnedMeshが見つかりません',
       })
     }
+
+    // 1b. 保存時の姿勢が IBM の基準姿勢と食い違うメッシュは、姿勢を頂点へ焼き込む
+    // 後段でボーンの回転と IBM を作り直すと、IBM に残っていた姿勢の分が消えてしまうため
+    alignPosedSkins(skinnedMeshes)
 
     // 2. 各メッシュの頂点位置をY軸180度回転
     // 新しいアプローチ: 全BufferAttributeを収集し、ArrayBufferごとに1回だけ回転を適用
