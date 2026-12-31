@@ -46,6 +46,7 @@ import {
   findThinIslandPixels,
   getSlotPixelRect,
   type IslandPlan,
+  type PixelRect,
   planDilation,
   planSlotEdges,
   type ThinIslandPixels,
@@ -659,6 +660,56 @@ function createThinPixelGeometry(
 }
 
 /**
+ * 島の無いレイヤーの塗られていない画素のうち、隣のスロットの島に接するものを
+ * region から外す
+ *
+ * 島の縁の色には、バイリニア補間ですぐ外の 1 画素が混ざる。そこを島の無いレイヤーの
+ * 色で埋めると隣の島の縁に色が出るので、空けておき、planSlotEdges が島の側の色を
+ * 延ばせるようにする。両方が必要とする画素は 1 つの色しか持てないので、このときは
+ * 島の無いレイヤーの端に隣の色が残る
+ *
+ * @param covered - 画素ごとに描画で塗られていれば 1
+ * @param thinPixels - レイヤーごとの、描画だけでは塗られない細い島の画素
+ * @param region - 画素が属するレイヤーの番号（その場で書き換える）
+ */
+function excludeIslandBorderPixels(
+  layers: ImageMatrixPair[],
+  slots: PixelRect[],
+  width: number,
+  height: number,
+  covered: Uint8Array,
+  thinPixels: (ThinIslandPixels | null)[],
+  region: Int32Array,
+): void {
+  const thin = new Set(thinPixels.flatMap((t) => (t ? [...t.pixels] : [])))
+  const isIsland = (x: number, y: number): boolean => {
+    if (x < 0 || x >= width || y < 0 || y >= height) return false
+    const i = y * width + x
+    return (
+      region[i] >= 0 &&
+      layers[region[i]].islands !== undefined &&
+      (covered[i] === 1 || thin.has(i))
+    )
+  }
+  const offsets = [-1, 0, 1]
+
+  layers.forEach((layer, layerIndex) => {
+    if (layer.islands) return
+    const { x0, x1, y0, y1 } = slots[layerIndex]
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        if (covered[y * width + x]) continue
+        if (
+          offsets.some((dy) => offsets.some((dx) => isIsland(x + dx, y + dy)))
+        ) {
+          region[y * width + x] = -1
+        }
+      }
+    }
+  })
+}
+
+/**
  * 描画だけでは塗られない細い島の画素と、島とスロットの外側の画素を
  * 縁の色で埋める計画を作る
  *
@@ -699,6 +750,15 @@ function planIslands(
           covered,
         )
       : null,
+  )
+  excludeIslandBorderPixels(
+    layers,
+    slots,
+    width,
+    height,
+    covered,
+    thinPixels,
+    region,
   )
 
   // 描画で塗られた島のすぐ外の 1 画素は、バイリニア補間で島の縁の色に混ざる。

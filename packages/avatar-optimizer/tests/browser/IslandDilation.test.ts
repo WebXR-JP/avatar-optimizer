@@ -176,34 +176,47 @@ describe('UV の島だけを描いて外側を埋める合成', () => {
     expect(read(withIslands)).toEqual(read(alone))
   })
 
-  it.each([
-    ['右端', '離れている', 0.2],
-    ['右端', '遠い', 0.8],
-    ['上端', '離れている', 0.2],
-    ['上端', '遠い', 0.8],
-  ])(
-    '島の無いレイヤーの%sが画素の中心ちょうどに来ても、端の画素とその外側は自分の色になる（隣の島が%s）',
-    async (edge, _label, islandStart) => {
-      // 14.5 は画素 14 の中心。範囲の計算では画素 14 も含むが、GPU は塗らない
-      const boundary = 14.5 / ATLAS_SIZE
+  describe('島の無いレイヤーの端が画素の中心ちょうどに来るとき', () => {
+    const TILED = [200, 0, 0]
+    const NEIGHBOR = [0, 200, 0]
+    /** 境目。画素 14 の中心で、範囲の計算では画素 14 も含むが、GPU は塗らないことがある */
+    const BOUNDARY = 14.5
+
+    /**
+     * 島の無いレイヤー（赤）の右または上に、島を持つレイヤー（緑）を並べて合成する
+     *
+     * @param edge - 島の無いレイヤーのどちらの端を境目に置くか
+     * @param island - 隣の島の範囲（境目と垂直な向き、アトラスの画素単位）
+     * @param islandLength - 隣の島の長さ（境目に沿う向き、アトラスの画素単位）
+     * @returns 境目と垂直な向き・境目に沿う向きの位置から、画素の色を読む関数
+     */
+    async function composeBesideTiled(
+      edge: string,
+      island: [start: number, end: number],
+      islandLength: number,
+    ): Promise<(along: number, across: number) => number[]> {
       const place = (along: number, across: number) =>
         edge === '右端'
           ? new Vector2(along, across)
           : new Vector2(across, along)
-      const createSolid = (color: [number, number, number]) => {
+      const createSolid = (color: number[]) => {
         const data = new Uint8Array(4 * 4 * 4)
         for (let i = 0; i < 4 * 4; i++) data.set([...color, 255], i * 4)
         const texture = new DataTexture(data, 4, 4)
         texture.needsUpdate = true
         return texture
       }
+      const [start, end] = island.map(
+        (value) => (value - BOUNDARY) / (ATLAS_SIZE - BOUNDARY),
+      )
+      const length = islandLength / ATLAS_SIZE
       const corners = [
-        place(islandStart, 0),
-        place(0.9, 0),
-        place(islandStart, 1),
-        place(0.9, 1),
+        place(start, 0),
+        place(end, 0),
+        place(start, length),
+        place(end, length),
       ]
-      const neighbor = new BufferGeometry()
+      const geometry = new BufferGeometry()
         .setAttribute(
           'position',
           new BufferAttribute(new Float32Array(4 * 3), 3),
@@ -216,16 +229,17 @@ describe('UV の島だけを描いて外側を埋める合成', () => {
           ),
         )
         .setIndex([0, 1, 2, 1, 3, 2])
-      const islands = buildUVIslandGeometry([new Mesh(neighbor)])!
+      const islands = buildUVIslandGeometry([new Mesh(geometry)])!
 
+      const boundary = BOUNDARY / ATLAS_SIZE
       const result = await composeImagesToAtlas(
         [
           {
-            image: createSolid([200, 0, 0]),
+            image: createSolid(TILED),
             uvTransform: { offset: place(0, 0), scale: place(boundary, 1) },
           },
           {
-            image: createSolid([0, 200, 0]),
+            image: createSolid(NEIGHBOR),
             uvTransform: {
               offset: place(boundary, 0),
               scale: place(1 - boundary, 1),
@@ -238,17 +252,45 @@ describe('UV の島だけを描いて外側を埋める合成', () => {
       islands.dispose()
       if (result.isErr()) throw new Error(result.error.message)
       const { data } = result.value.image as { data: Uint8Array }
-      const read = (along: number) => {
-        const { x, y } = place(along, 10)
+      return (along, across) => {
+        const { x, y } = place(along, across)
         return Array.from(data.subarray((y * ATLAS_SIZE + x) * 4).slice(0, 3))
       }
+    }
 
-      expect(read(13)).toEqual([200, 0, 0])
-      expect(read(14)).toEqual([200, 0, 0])
-      // 隣の島の外側を埋めた色が届いていなければ、その先も自分の色を延ばす
-      expect(read(15)).toEqual(islandStart < 0.5 ? [0, 200, 0] : [200, 0, 0])
-    },
-  )
+    it.each(['右端', '上端'])(
+      '%s の画素とその外側は、自分の色になる',
+      async (edge) => {
+        const beside = await composeBesideTiled(edge, [18, 30], ATLAS_SIZE)
+        expect(beside(13, 10)).toEqual(TILED)
+        expect(beside(14, 10)).toEqual(TILED)
+        // 隣の島の外側を埋めた色が境目まで届いているので、その先は隣の色
+        expect(beside(15, 10)).toEqual(NEIGHBOR)
+
+        const far = await composeBesideTiled(edge, [28, 30], ATLAS_SIZE)
+        expect(far(14, 10)).toEqual(TILED)
+        expect(far(15, 10)).toEqual(TILED)
+      },
+    )
+
+    it.each<[string, string, [number, number]]>([
+      ['右端', '普通の島', [14.8, 30]],
+      ['右端', '描画では塗られない細い島', [14.8, 15.2]],
+      ['上端', '普通の島', [14.8, 30]],
+      ['上端', '描画では塗られない細い島', [14.8, 15.2]],
+    ])(
+      '%s の画素でも、隣の%sが縁の補間に使うものは隣の色にする',
+      async (edge, _label, island) => {
+        // 隣の島は、境目に沿って 0〜16 の範囲だけにある
+        const read = await composeBesideTiled(edge, island, 16)
+        expect(read(13, 10)).toEqual(TILED)
+        expect(read(14, 10)).toEqual(NEIGHBOR)
+        // 島の角の補間には、斜め外の画素も使われる
+        expect(read(14, 16)).toEqual(NEIGHBOR)
+        expect(read(14, 25)).toEqual(TILED)
+      },
+    )
+  })
 
   it('同じ計画の置き場を渡すと 2 回目は計画を使い回し、同じ結果になる', async () => {
     const dilationPlans = new Map<string, IslandPlan>()
