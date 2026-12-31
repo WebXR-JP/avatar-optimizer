@@ -14,6 +14,7 @@
  */
 import { err, errAsync, ok, Result, ResultAsync } from 'neverthrow'
 import {
+  AdditiveBlending,
   BufferAttribute,
   BufferGeometry,
   Color,
@@ -46,6 +47,7 @@ import {
   getSlotPixelRect,
   type IslandPlan,
   planDilation,
+  planSlotEdges,
   type ThinIslandPixels,
 } from './islands'
 import { ImageMatrixPair } from './types'
@@ -171,7 +173,8 @@ function composeWithWebGL(
   }
 
   // 2. シーン・カメラ・共有ジオメトリ・オフスクリーンレンダーターゲットをセットアップ
-  const { scene, camera, geometries, restoreColorSpaces } = setupScene(layers)
+  const { scene, camera, quad, geometries, restoreColorSpaces } =
+    setupScene(layers)
   const renderTarget = new WebGLRenderTarget(width, height)
   const restoreState = saveRendererState(renderer)
 
@@ -195,9 +198,9 @@ function composeWithWebGL(
       const planKey = `${width}x${height}`
       plan = options.dilationPlans?.get(planKey)
       if (!plan) {
-        const maskScene = createIslandMaskScene(layers)
+        const maskScene = createMaskScene(layers, quad)
         const mask = renderPixels(maskScene)
-        disposeIslandMaskScene(maskScene)
+        disposeMaskScene(maskScene)
         plan = planIslands(mask, layers, width, height)
         options.dilationPlans?.set(planKey, plan)
       }
@@ -258,7 +261,7 @@ function composeWithWebGPU(
         )
         .filter((tex): tex is Texture => tex !== null)
 
-      const { scene, camera, geometries, restoreColorSpaces } =
+      const { scene, camera, quad, geometries, restoreColorSpaces } =
         setupScene(uploadable)
       const renderTarget = new RenderTarget(width, height)
 
@@ -298,9 +301,9 @@ function composeWithWebGPU(
           const planKey = `${width}x${height}`
           plan = options.dilationPlans?.get(planKey)
           if (!plan) {
-            const maskScene = createIslandMaskScene(uploadable)
+            const maskScene = createMaskScene(uploadable, quad)
             const mask = await renderPixels(maskScene)
-            disposeIslandMaskScene(maskScene)
+            disposeMaskScene(maskScene)
             plan = planIslands(mask, uploadable, width, height)
             options.dilationPlans?.set(planKey, plan)
           }
@@ -384,7 +387,7 @@ function setupScene(layers: ImageMatrixPair[]) {
   const camera = new OrthographicCamera(0, 1, 1, 0, 0.1, 1000)
   camera.position.z = 10
 
-  const geometry = new PlaneGeometry()
+  const quad = new PlaneGeometry()
 
   const originalColorSpaces = new Map<Texture, string>()
   for (const layer of layers) {
@@ -395,7 +398,7 @@ function setupScene(layers: ImageMatrixPair[]) {
 
   // scene.children はレイヤーと同じ並びになる（addThinIslandMeshes が前提にする）
   for (const layer of layers) {
-    scene.add(createLayerMesh(layer, geometry))
+    scene.add(createLayerMesh(layer, quad))
   }
 
   const restoreColorSpaces = () => {
@@ -405,9 +408,9 @@ function setupScene(layers: ImageMatrixPair[]) {
   }
 
   // 合成後に破棄するジオメトリ（layer.islands は呼び出し側の所有物なので含めない）
-  const geometries: BufferGeometry[] = [geometry]
+  const geometries: BufferGeometry[] = [quad]
 
-  return { scene, camera, geometries, restoreColorSpaces }
+  return { scene, camera, quad, geometries, restoreColorSpaces }
 }
 
 /** シーン内のレイヤー用マテリアルと、合成のために作ったジオメトリを破棄する */
@@ -542,22 +545,41 @@ function createLayerMesh(
 /** 島の外側へ縁の色を広げる画素数。KTX2 の 4×4 ブロックとバイリニア補間に足りる幅 */
 const ISLAND_DILATION_PIXELS = 8
 
+/**
+ * スロットの外へ縁の色を延ばす画素数
+ *
+ * バイリニア補間には 1 画素で足りる。書き出した VRM は 1/2 に縮小した
+ * ミップマップも参照するので、その 1 画素ぶんにあたる 2 画素にする
+ */
+const SLOT_EDGE_PIXELS = 2
+
 function hasIslandLayers(layers: ImageMatrixPair[]): boolean {
   return layers.some((layer) => layer.islands)
 }
 
-/** 島の範囲を白で描くシーン（島を持つレイヤーだけ） */
-function createIslandMaskScene(layers: ImageMatrixPair[]): Scene {
+/**
+ * どの画素が塗られるかを調べるシーンを作る
+ *
+ * 赤に島、緑に全レイヤー（島と、島の無いレイヤーの全面）を描く。
+ * レイヤーの端が画素の中心ちょうどに来ると、塗られるかどうかは GPU の規則で決まり
+ * 計算では求めきれないので、合成と同じ変換で描いて調べる。
+ * 加算で描き、レイヤー同士が同じ画素を塗っても互いの結果を消さないようにする
+ *
+ * @param quad - 島の無いレイヤーに使う全面の板
+ */
+function createMaskScene(
+  layers: ImageMatrixPair[],
+  quad: PlaneGeometry,
+): Scene {
   const scene = new Scene()
   scene.background = new Color(0, 0, 0)
   for (const layer of layers) {
-    if (!layer.islands) continue
     const material = new MeshBasicMaterial({
-      color: 0xffffff,
+      color: layer.islands ? 0xffff00 : 0x00ff00,
       side: DoubleSide,
-      blending: NoBlending,
+      blending: AdditiveBlending,
     })
-    const mesh = new Mesh(layer.islands, material)
+    const mesh = new Mesh(layer.islands ?? quad, material)
     const { offset, scale } = layer.uvTransform
     mesh.position.set(offset.x + scale.x * 0.5, offset.y + scale.y * 0.5, 0)
     mesh.scale.set(scale.x, scale.y, 1)
@@ -566,7 +588,7 @@ function createIslandMaskScene(layers: ImageMatrixPair[]): Scene {
   return scene
 }
 
-function disposeIslandMaskScene(scene: Scene): void {
+function disposeMaskScene(scene: Scene): void {
   scene.traverse((obj) => {
     if (obj instanceof Mesh && obj.material instanceof MeshBasicMaterial) {
       obj.material.dispose()
@@ -638,9 +660,9 @@ function createThinPixelGeometry(
 
 /**
  * 島を持つレイヤーについて、描画だけでは塗られない細い島の画素と、
- * 島の外側の画素を縁の色で埋める計画を作る
+ * 島とスロットの外側の画素を縁の色で埋める計画を作る
  *
- * @param mask - 島の範囲を白で描いた結果（行 0 = v=0）
+ * @param mask - createMaskScene を描いた結果（行 0 = v=0）
  */
 function planIslands(
   mask: Uint8Array,
@@ -648,14 +670,13 @@ function planIslands(
   width: number,
   height: number,
 ): IslandPlan {
+  const slots = layers.map((layer) =>
+    getSlotPixelRect(layer.uvTransform, width, height),
+  )
   const region = new Int32Array(width * height).fill(-1)
   layers.forEach((layer, layerIndex) => {
     if (!layer.islands) return
-    const { x0, x1, y0, y1 } = getSlotPixelRect(
-      layer.uvTransform,
-      width,
-      height,
-    )
+    const { x0, x1, y0, y1 } = slots[layerIndex]
     for (let y = y0; y < y1; y++) {
       region.fill(layerIndex, y * width + x0, y * width + x1)
     }
@@ -695,6 +716,11 @@ function planIslands(
     region,
     ISLAND_DILATION_PIXELS - 1,
   )
+  // スロットの外は、島の無いレイヤーなどが塗った画素も避けて埋める
+  for (let i = 0; i < covered.length; i++) {
+    if (mask[i * 4 + 1] > 127) covered[i] = 1
+  }
+  const edges = planSlotEdges(slots, width, height, covered, SLOT_EDGE_PIXELS)
 
-  return { thinPixels, dilations: [rim, outer] }
+  return { thinPixels, dilations: [rim, outer, edges] }
 }

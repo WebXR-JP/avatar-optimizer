@@ -9,6 +9,9 @@
  * 島だけを描くと、アトラス上の幅が 1 画素に満たない細い島は画素の中心を 1 つも
  * 含まず、何も塗られないことがある。そのままだと埋める色の取り元が無く背景の黒が
  * 残るので、そうした島が通る画素は別に見つけて元テクスチャの色で塗る（thin pixels）
+ *
+ * スロットの端ちょうど（v = 1 など）にある島は、参照時の補間で隣のスロットの画素が
+ * 半分混ざる。そこで、空いている画素に限り、スロットのすぐ外にも縁の色を延ばす
  */
 import { BufferAttribute, BufferGeometry, Mesh } from 'three'
 import type { OffsetScale } from '../../types'
@@ -468,10 +471,82 @@ export function planDilation(
 }
 
 /**
+ * スロットのすぐ外の空いている画素へ、縁の画素の色を延ばす計画を作る
+ *
+ * スロットの端ちょうどを参照すると、バイリニア補間で外側の 1 画素が半分混ざる。
+ * planDilation はスロットの中しか埋めないので、隣が空いていると背景の黒が混ざる。
+ *
+ * 埋めるのは covered が 0 の画素だけで、隣のスロットの島やその外側を埋めた色は
+ * 書き換えない。アトラスは繰り返し参照（RepeatWrapping）なので、外周の外は反対側の
+ * 画素とみなす。複数のスロットが同じ画素に接するときは、辺で接するスロットを
+ * 角だけで接するスロットより優先し、それも同じなら先のスロットの色にする
+ *
+ * @param slots - スロットの画素の範囲
+ * @param width - アトラスの幅
+ * @param height - アトラスの高さ
+ * @param covered - 画素ごとに、塗られていれば 1（スロットからはみ出して塗られた画素も含む）
+ * @param margin - 延ばす画素数
+ */
+export function planSlotEdges(
+  slots: PixelRect[],
+  width: number,
+  height: number,
+  covered: Uint8Array,
+  margin: number,
+): DilationPlan {
+  /** 埋める画素 → 色の取り元の画素 */
+  const sourceByTarget = new Map<number, number>()
+  const extend = (slot: PixelRect, x: number, y: number): void => {
+    const target = ((y + height) % height) * width + ((x + width) % width)
+    const source =
+      clamp(y, slot.y0, slot.y1 - 1) * width + clamp(x, slot.x0, slot.x1 - 1)
+    if (covered[target] || !covered[source] || sourceByTarget.has(target)) {
+      return
+    }
+    sourceByTarget.set(target, source)
+  }
+
+  const validSlots = slots.filter(({ x0, x1, y0, y1 }) => x0 < x1 && y0 < y1)
+  // 辺の外側。近い画素から順に埋める
+  for (let distance = 1; distance <= margin; distance++) {
+    for (const slot of validSlots) {
+      for (let x = slot.x0; x < slot.x1; x++) {
+        extend(slot, x, slot.y0 - distance)
+        extend(slot, x, slot.y1 - 1 + distance)
+      }
+      for (let y = slot.y0; y < slot.y1; y++) {
+        extend(slot, slot.x0 - distance, y)
+        extend(slot, slot.x1 - 1 + distance, y)
+      }
+    }
+  }
+  // 角の外側
+  for (const slot of validSlots) {
+    for (let dy = 1; dy <= margin; dy++) {
+      for (let dx = 1; dx <= margin; dx++) {
+        for (const y of [slot.y0 - dy, slot.y1 - 1 + dy]) {
+          extend(slot, slot.x0 - dx, y)
+          extend(slot, slot.x1 - 1 + dx, y)
+        }
+      }
+    }
+  }
+
+  return {
+    targets: Int32Array.from(sourceByTarget.keys()),
+    sourceStart: Int32Array.from(
+      { length: sourceByTarget.size + 1 },
+      (_, i) => i,
+    ),
+    sources: Int32Array.from(sourceByTarget.values()),
+  }
+}
+
+/**
  * 計画に従って島の外側の画素を埋める
  *
  * @param pixels - RGBA の画素（その場で書き換える）
- * @param plan - planDilation の結果
+ * @param plan - planDilation か planSlotEdges の結果
  */
 export function applyDilation(pixels: Uint8Array, plan: DilationPlan): void {
   const { targets, sourceStart, sources } = plan

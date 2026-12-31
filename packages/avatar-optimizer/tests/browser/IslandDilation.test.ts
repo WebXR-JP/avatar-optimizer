@@ -131,6 +131,51 @@ describe('UV の島だけを描いて外側を埋める合成', () => {
     expect(red(pixels, 16, 4)).toBeGreaterThan(200)
   })
 
+  it('島の無いレイヤーが塗った画素は、端が画素の中心ちょうどに来ても書き換えない', async () => {
+    // 左端の x = 14.5 は画素 14 の中心。範囲の計算では画素 15 からになるが、GPU は画素 14 も塗る
+    const composeTiled = async (withIslandLayer: boolean) => {
+      const gradient = new Uint8Array(16 * 16 * 4)
+      for (let i = 0; i < 16 * 16; i++) {
+        gradient.set([60 + (i % 16) * 12, 200, 100, 255], i * 4)
+      }
+      const image = new DataTexture(gradient, 16, 16)
+      image.needsUpdate = true
+      const tiled = {
+        image,
+        uvTransform: {
+          offset: new Vector2(14.5 / ATLAS_SIZE, 0),
+          scale: new Vector2(0.5, 1),
+        },
+      }
+      const islands = buildUVIslandGeometry([createIslandMesh()])!
+      const islandLayer = {
+        image: createTexture(),
+        uvTransform: {
+          offset: new Vector2(0, 0),
+          scale: new Vector2(4 / ATLAS_SIZE, 1),
+        },
+        islands,
+      }
+      const result = await composeImagesToAtlas(
+        withIslandLayer ? [tiled, islandLayer] : [tiled],
+        { width: ATLAS_SIZE, height: ATLAS_SIZE },
+      )
+      islands.dispose()
+      if (result.isErr()) throw new Error(result.error.message)
+      return (result.value.image as { data: Uint8Array }).data
+    }
+
+    const alone = await composeTiled(false)
+    const withIslands = await composeTiled(true)
+    const painted = Array.from({ length: ATLAS_SIZE ** 2 }, (_, i) => i).filter(
+      (i) => alone[i * 4] > 0,
+    )
+    expect(painted.length).toBeGreaterThan(0)
+    const read = (pixels: Uint8Array) =>
+      painted.map((i) => Array.from(pixels.subarray(i * 4, i * 4 + 4)))
+    expect(read(withIslands)).toEqual(read(alone))
+  })
+
   it('同じ計画の置き場を渡すと 2 回目は計画を使い回し、同じ結果になる', async () => {
     const dilationPlans = new Map<string, IslandPlan>()
     const first = await compose(true, dilationPlans)
