@@ -659,8 +659,8 @@ function createThinPixelGeometry(
 }
 
 /**
- * 島を持つレイヤーについて、描画だけでは塗られない細い島の画素と、
- * 島とスロットの外側の画素を縁の色で埋める計画を作る
+ * 描画だけでは塗られない細い島の画素と、島とスロットの外側の画素を
+ * 縁の色で埋める計画を作る
  *
  * @param mask - createMaskScene を描いた結果（行 0 = v=0）
  */
@@ -673,19 +673,21 @@ function planIslands(
   const slots = layers.map((layer) =>
     getSlotPixelRect(layer.uvTransform, width, height),
   )
+  // 島の無いレイヤーも対象にする。全面を描いても、端が画素の中心ちょうどに来ると
+  // 端の 1 列が塗られないことがあり、そこも自分の色で埋めないと隣の色か黒が見える
   const region = new Int32Array(width * height).fill(-1)
+  const covered = new Uint8Array(width * height)
   layers.forEach((layer, layerIndex) => {
-    if (!layer.islands) return
     const { x0, x1, y0, y1 } = slots[layerIndex]
+    // createMaskScene は、島を赤、島の無いレイヤーを緑だけで描く
+    const channel = layer.islands ? 0 : 1
     for (let y = y0; y < y1; y++) {
-      region.fill(layerIndex, y * width + x0, y * width + x1)
+      for (let i = y * width + x0; i < y * width + x1; i++) {
+        region[i] = layerIndex
+        covered[i] = mask[i * 4 + channel] > 127 ? 1 : 0
+      }
     }
   })
-
-  const covered = new Uint8Array(width * height)
-  for (let i = 0; i < covered.length; i++) {
-    covered[i] = region[i] >= 0 && mask[i * 4] > 127 ? 1 : 0
-  }
 
   const thinPixels = layers.map((layer) =>
     layer.islands
@@ -716,7 +718,7 @@ function planIslands(
     region,
     ISLAND_DILATION_PIXELS - 1,
   )
-  // スロットの外は、島の無いレイヤーなどが塗った画素も避けて埋める
+  // スロットの外は、ほかのレイヤーがはみ出して塗った画素も避けて埋める
   for (let i = 0; i < covered.length; i++) {
     if (mask[i * 4 + 1] > 127) covered[i] = 1
   }

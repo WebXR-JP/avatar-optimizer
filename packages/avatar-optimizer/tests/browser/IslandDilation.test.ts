@@ -176,6 +176,80 @@ describe('UV の島だけを描いて外側を埋める合成', () => {
     expect(read(withIslands)).toEqual(read(alone))
   })
 
+  it.each([
+    ['右端', '離れている', 0.2],
+    ['右端', '遠い', 0.8],
+    ['上端', '離れている', 0.2],
+    ['上端', '遠い', 0.8],
+  ])(
+    '島の無いレイヤーの%sが画素の中心ちょうどに来ても、端の画素とその外側は自分の色になる（隣の島が%s）',
+    async (edge, _label, islandStart) => {
+      // 14.5 は画素 14 の中心。範囲の計算では画素 14 も含むが、GPU は塗らない
+      const boundary = 14.5 / ATLAS_SIZE
+      const place = (along: number, across: number) =>
+        edge === '右端'
+          ? new Vector2(along, across)
+          : new Vector2(across, along)
+      const createSolid = (color: [number, number, number]) => {
+        const data = new Uint8Array(4 * 4 * 4)
+        for (let i = 0; i < 4 * 4; i++) data.set([...color, 255], i * 4)
+        const texture = new DataTexture(data, 4, 4)
+        texture.needsUpdate = true
+        return texture
+      }
+      const corners = [
+        place(islandStart, 0),
+        place(0.9, 0),
+        place(islandStart, 1),
+        place(0.9, 1),
+      ]
+      const neighbor = new BufferGeometry()
+        .setAttribute(
+          'position',
+          new BufferAttribute(new Float32Array(4 * 3), 3),
+        )
+        .setAttribute(
+          'uv',
+          new BufferAttribute(
+            new Float32Array(corners.flatMap(({ x, y }) => [x, y])),
+            2,
+          ),
+        )
+        .setIndex([0, 1, 2, 1, 3, 2])
+      const islands = buildUVIslandGeometry([new Mesh(neighbor)])!
+
+      const result = await composeImagesToAtlas(
+        [
+          {
+            image: createSolid([200, 0, 0]),
+            uvTransform: { offset: place(0, 0), scale: place(boundary, 1) },
+          },
+          {
+            image: createSolid([0, 200, 0]),
+            uvTransform: {
+              offset: place(boundary, 0),
+              scale: place(1 - boundary, 1),
+            },
+            islands,
+          },
+        ],
+        { width: ATLAS_SIZE, height: ATLAS_SIZE },
+      )
+      islands.dispose()
+      if (result.isErr()) throw new Error(result.error.message)
+      const { data } = result.value.image as { data: Uint8Array }
+      const read = (along: number) => {
+        const { x, y } = place(along, 10)
+        return Array.from(data.subarray((y * ATLAS_SIZE + x) * 4).slice(0, 3))
+      }
+
+      expect(read(13)).toEqual([200, 0, 0])
+      expect(read(14)).toEqual([200, 0, 0])
+      // 隣の島の外側を埋めた色が届いていなければ、その先も自分の色を延ばす
+      expect(read(15)).toEqual(islandStart < 0.5 ? [0, 200, 0] : [200, 0, 0])
+    },
+  )
+
   it('同じ計画の置き場を渡すと 2 回目は計画を使い回し、同じ結果になる', async () => {
     const dilationPlans = new Map<string, IslandPlan>()
     const first = await compose(true, dilationPlans)
