@@ -5,6 +5,7 @@ import {
   buildUVIslandGeometry,
   findThinIslandPixels,
   planDilation,
+  planSlotEdges,
 } from '../../../src/util/texture/islands'
 
 function createMesh(uvs: number[] | null, index?: number[]): Mesh {
@@ -207,5 +208,106 @@ describe('planDilation / applyDilation', () => {
     applyDilation(b, plan)
     expect([a[4], a[8]]).toEqual([10, 10])
     expect([b[4], b[8]]).toEqual([90, 90])
+  })
+})
+
+describe('planSlotEdges', () => {
+  /**
+   * スロットごとに塗られた画素を文字で並べた図（先頭の行が y = 0）から計画を作り、
+   * 埋めた後の図を返す。'.' は塗られていない画素
+   */
+  function extend(
+    rows: string[],
+    slots: Array<[x0: number, x1: number, y0: number, y1: number]>,
+    margin: number,
+  ): string[] {
+    const width = rows[0].length
+    const cells = [...rows.join('')]
+    const plan = planSlotEdges(
+      slots.map(([x0, x1, y0, y1]) => ({ x0, x1, y0, y1 })),
+      width,
+      rows.length,
+      Uint8Array.from(cells, (cell) => (cell === '.' ? 0 : 1)),
+      margin,
+    )
+    const pixels = Uint8Array.from(
+      cells.flatMap((cell) => Array(4).fill(cell.charCodeAt(0))),
+    )
+    applyDilation(pixels, plan)
+    return rows.map((_, y) =>
+      String.fromCharCode(
+        ...Array.from({ length: width }, (_, x) => pixels[(y * width + x) * 4]),
+      ),
+    )
+  }
+
+  it('スロットのすぐ外の空いている画素だけを、最も近い縁の画素の色で埋める', () => {
+    expect(
+      extend(
+        ['.......', '.......', '..abc..', '..d.e..', '.......', '.......'],
+        [[2, 5, 2, 4]],
+        1,
+      ),
+    ).toEqual([
+      '.......',
+      '.aabcc.',
+      '.aabcc.',
+      '.dd.ee.',
+      '.dd.ee.',
+      '.......',
+    ])
+  })
+
+  it('margin の画素数だけ延ばす', () => {
+    expect(extend(['...a....'], [[3, 4, 0, 1]], 2)).toEqual(['.aaaaa..'])
+  })
+
+  it('隣のスロットの塗られた画素は書き換えず、空いた画素にだけ延ばす', () => {
+    expect(
+      extend(
+        ['aaab..', 'aaa..b'],
+        [
+          [0, 3, 0, 2],
+          [3, 6, 0, 2],
+        ],
+        1,
+      ),
+    ).toEqual(['aaab.a', 'aaaa.b'])
+  })
+
+  it('ほかのスロットが延ばした色を、さらに先へは延ばさない', () => {
+    // 中央のスロットは空。左の a が中央へ入っても、右の空きまでは届かない
+    expect(
+      extend(
+        ['..a...'],
+        [
+          [2, 3, 0, 1],
+          [3, 4, 0, 1],
+        ],
+        1,
+      ),
+    ).toEqual(['.aaa..'])
+  })
+
+  it('アトラスの外周では反対側の画素を埋める', () => {
+    expect(extend(['a...'], [[0, 1, 0, 1]], 1)).toEqual(['aa.a'])
+  })
+
+  it('角だけで接するスロットより、辺で接するスロットの色を優先する', () => {
+    // (1, 1) は a の角と b の辺に接する
+    expect(
+      extend(
+        ['ab..', '....', '....', '....'],
+        [
+          [0, 1, 0, 1],
+          [1, 2, 0, 1],
+        ],
+        1,
+      )[1],
+    ).toBe('abba')
+  })
+
+  it('画素を 1 つも持たない小さなスロットは無視する', () => {
+    expect(extend(['.a..'], [[1, 1, 0, 1]], 1)).toEqual(['.a..'])
   })
 })

@@ -21,6 +21,11 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { exportVRM, loadVRM, optimizeModel } from '../../src'
 import { createNodeAtlasRenderer, installNodePolyfills } from '../../src/node'
 import { composeImagesToAtlas } from '../../src/util/texture/composite'
+import {
+  measureAtlasBorderError,
+  measureSlotEdgeError,
+  SLOT_EDGE_CASES,
+} from '../helpers/slot-edge'
 import { measureStripError, THIN_ISLAND_CASES } from '../helpers/thin-island'
 
 const fixturesDir = path.resolve(
@@ -185,6 +190,20 @@ describe.runIf(renderer)('Node + WebGPU', () => {
       }
     },
   )
+
+  it.each(SLOT_EDGE_CASES)(
+    'スロットの端ちょうどにある UV の島（%s）に、隣の黒が混ざらない',
+    async (_label, islands) => {
+      const error = await measureSlotEdgeError(islands, renderer!)
+      expect(error.besideBackground).toBeLessThan(4)
+      expect(error.besideFarIsland).toBeLessThan(4)
+      expect(error.neighbors).toBeLessThan(4)
+    },
+  )
+
+  it('アトラスの外周に接する端にも、反対側の黒が混ざらない', async () => {
+    expect(await measureAtlasBorderError(renderer!)).toBeLessThan(4)
+  })
 
   it.each([
     ['AliciaSolid.vrm（VRM 0.x）', 'AliciaSolid.vrm'],

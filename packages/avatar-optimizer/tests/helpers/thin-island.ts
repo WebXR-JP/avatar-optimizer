@@ -20,12 +20,12 @@ import { generateAtlasImagesFromPatterns } from '../../src/process/gen-atlas'
 import type { AtlasRenderer, MToonTextureSlot } from '../../src/types'
 
 const TEXTURE_SIZE = 256
-const ATLAS_SIZE = 64
+export const ATLAS_SIZE = 64
 const TEXELS_PER_PIXEL = TEXTURE_SIZE / ATLAS_SIZE
 
-type RGB = readonly [number, number, number]
+export type RGB = readonly [number, number, number]
 /** アトラスの画素を単位とした範囲 */
-interface PixelRect {
+export interface PixelRect {
   x0: number
   x1: number
   y0: number
@@ -95,15 +95,24 @@ function createQuadMesh({ x0, x1, y0, y1 }: PixelRect): Mesh {
   return new Mesh(geometry)
 }
 
-/** アトラスを描画時と同じバイリニア補間で参照する（x, y はアトラスの画素単位） */
-function sampleBilinear(pixels: Uint8Array, x: number, y: number): number[] {
+/**
+ * アトラスを描画時と同じバイリニア補間で参照する（x, y はアトラスの画素単位）
+ *
+ * アトラスは RepeatWrapping なので、外周では反対側の画素と混ざる
+ */
+export function sampleBilinear(
+  pixels: Uint8Array,
+  x: number,
+  y: number,
+): number[] {
   const left = Math.floor(x - 0.5)
   const bottom = Math.floor(y - 0.5)
   const fx = x - 0.5 - left
   const fy = y - 0.5 - bottom
   return [0, 1, 2].map((channel) => {
+    const wrap = (value: number) => (value + ATLAS_SIZE) % ATLAS_SIZE
     const at = (px: number, py: number) =>
-      pixels[(py * ATLAS_SIZE + px) * 4 + channel]
+      pixels[(wrap(py) * ATLAS_SIZE + wrap(px)) * 4 + channel]
     return (
       (at(left, bottom) * (1 - fx) + at(left + 1, bottom) * fx) * (1 - fy) +
       (at(left, bottom + 1) * (1 - fx) + at(left + 1, bottom + 1) * fx) * fy
