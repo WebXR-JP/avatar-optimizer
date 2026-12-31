@@ -2,6 +2,7 @@ import type { VRM } from '@pixiv/three-vrm'
 import { MToonMaterial } from '@pixiv/three-vrm'
 import { resolveKtx2Loader } from '@webxr-jp/mtoon-atlas'
 import { getKtx2Source, rememberKtx2Source } from '@webxr-jp/mtoon-atlas'
+import { UastcQuality } from '@webxr-jp/texture-compression'
 import {
   BufferGeometry,
   CompressedTexture,
@@ -21,7 +22,7 @@ import {
   compressAtlasTexturesToKtx2,
   resolveKtx2LoaderForOptimization,
 } from '../../src/process/compress-ktx2'
-import type { AtlasImageMap } from '../../src/types'
+import type { AtlasImageMap, TextureCompressionOptions } from '../../src/types'
 import type { MaterialInfo } from '../../src/util/material/types'
 
 vi.mock('@webxr-jp/mtoon-atlas', async (importOriginal) => {
@@ -166,6 +167,44 @@ describe('compress-ktx2', () => {
     expect(mockLoader.parse).not.toHaveBeenCalled()
     expect(material.map).toBe(ktx2Tex)
     expect(getKtx2Source(material.map!)).toEqual(rawBytes)
+  })
+
+  it('項目を省略した圧縮オプションでは、最速・超圧縮あり・ミップマップなしの既定値で圧縮される', async () => {
+    /** 品質で結果が変わるように、単色ではない画像を圧縮して KTX2 を取り出す */
+    const encode = async (compression: TextureCompressionOptions) => {
+      const size = 32
+      const data = new Uint8Array(size * size * 4)
+      for (let i = 0; i < size * size; i++) {
+        data.set([(i * 37) % 256, (i * 91) % 256, (i * 53) % 256, 255], i * 4)
+      }
+      const texture = new DataTexture(data, size, size, RGBAFormat)
+      const material = new MToonMaterial()
+      material.map = texture
+      const result = await compressAtlasTexturesToKtx2(
+        [
+          {
+            material,
+            meshes: [],
+            hasOutline: false,
+            outlineWidthMode: 'none',
+            renderMode: 'opaque',
+          },
+        ],
+        { map: texture },
+        { compression, ktx2Loader: null },
+      )
+      expect(result.isOk()).toBe(true)
+      return getKtx2Source(texture)!
+    }
+
+    const ktx2 = await encode({})
+
+    // KTX2 ヘッダー: levelCount は 40、supercompressionScheme は 44 バイト目
+    const header = new DataView(ktx2.buffer, ktx2.byteOffset, ktx2.byteLength)
+    expect(header.getUint32(40, true)).toBe(1)
+    expect(header.getUint32(44, true)).toBe(2) // Zstandard
+    expect(ktx2).toEqual(await encode({ quality: UastcQuality.Fastest }))
+    expect(ktx2).not.toEqual(await encode({ quality: UastcQuality.Default }))
   })
 
   it('元バイナリ不明の CompressedTexture に対して ASSET_ERROR で失敗する', async () => {

@@ -22,7 +22,7 @@ export interface Ktx2CompressionOptions {
   quality?: UastcQuality
   /** 圧縮レベル (0-5, デフォルト: 3) */
   compressionLevel?: number
-  /** ミップマップ生成 (デフォルト: false) */
+  /** ミップマップ生成 (デフォルト: true) */
   generateMipmaps?: boolean
   /** Zstandard超圧縮を使用 (デフォルト: true) */
   supercompression?: boolean

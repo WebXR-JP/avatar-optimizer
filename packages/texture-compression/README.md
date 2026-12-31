@@ -122,7 +122,7 @@ WASMモジュールが初期化済みかどうかを返します。
 interface Ktx2CompressionOptions {
   quality?: UastcQuality // UASTC品質レベル (デフォルト: Default)
   compressionLevel?: number // 圧縮レベル 0-5 (デフォルト: 3)
-  generateMipmaps?: boolean // ミップマップ生成 (デフォルト: false)
+  generateMipmaps?: boolean // ミップマップ生成 (デフォルト: true)
   supercompression?: boolean // Zstandard超圧縮 (デフォルト: true)
 }
 ```

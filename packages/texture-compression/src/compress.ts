@@ -21,6 +21,26 @@ const DEFAULT_OPTIONS: Required<Ktx2CompressionOptions> = {
   srgb: false,
 }
 
+/**
+ * 未指定の項目を既定値で埋める
+ *
+ * スプレッド構文だと `{ supercompression: undefined }` のように明示的に undefined を
+ * 渡されたとき既定値が undefined で上書きされ、超圧縮などが無効になってしまう。
+ */
+function resolveOptions(
+  options: Ktx2CompressionOptions = {},
+): Required<Ktx2CompressionOptions> {
+  return {
+    quality: options.quality ?? DEFAULT_OPTIONS.quality,
+    compressionLevel:
+      options.compressionLevel ?? DEFAULT_OPTIONS.compressionLevel,
+    generateMipmaps: options.generateMipmaps ?? DEFAULT_OPTIONS.generateMipmaps,
+    supercompression:
+      options.supercompression ?? DEFAULT_OPTIONS.supercompression,
+    srgb: options.srgb ?? DEFAULT_OPTIONS.srgb,
+  }
+}
+
 /** 出力バッファの最大サイズ（24MB） */
 const MAX_OUTPUT_SIZE = 1024 * 1024 * 24
 
@@ -45,7 +65,7 @@ export function compressToKtx2(
     return errAsync(validationError)
   }
 
-  const opts = { ...DEFAULT_OPTIONS, ...options }
+  const opts = resolveOptions(options)
 
   return initBasisEncoder().andThen((module) =>
     ResultAsync.fromPromise(

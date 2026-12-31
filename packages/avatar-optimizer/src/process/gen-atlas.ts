@@ -51,6 +51,17 @@ export const SLOT_DEFAULT_FILL: Record<
 }
 
 /**
+ * 統合後のアトラスマテリアルが参照しないため、アトラスを作らないスロット
+ *
+ * - matcapTexture: 球面 UV で参照するのでアトラス化できず、元のテクスチャをそのまま使う
+ * - outlineWidthMultiplyTexture: アトラスマテリアルが対応していない
+ */
+const SLOTS_WITHOUT_ATLAS: ReadonlySet<MToonTextureSlot> = new Set([
+  'matcapTexture',
+  'outlineWidthMultiplyTexture',
+])
+
+/**
  * 指定色で塗りつぶされた小さなDataTextureを生成する
  */
 export function createSolidColorTexture(
@@ -86,6 +97,57 @@ function getSlotResolution(
 }
 
 /**
+ * パターンの代表マテリアルが指定スロットに持つテクスチャを取得
+ */
+function getPatternTexture(
+  materials: MToonLikeMaterial[],
+  mapping: PatternMaterialMapping,
+  slot: MToonTextureSlot,
+): Texture | null {
+  return materials[mapping.materialIndices[0]][slot] ?? null
+}
+
+/**
+ * 合成結果が同じになるアトラスを見分けるためのキーを作る
+ *
+ * 配置と UV の島は全スロットで共通なので、解像度・カラースペースと、
+ * パターンごとの絵柄（画像とその参照のしかた、無ければ塗りつぶし色）だけで決まる
+ *
+ * @param imageIds - 画像ごとの通し番号。同じキー同士を比べる間は同じ Map を渡す
+ */
+function buildAtlasKey(
+  textures: Array<Texture | null>,
+  slot: MToonTextureSlot,
+  resolution: number,
+  imageIds: Map<unknown, number>,
+): string {
+  const layerKeys = textures.map((texture) => {
+    if (!texture) return `fill:${SLOT_DEFAULT_FILL[slot].join(',')}`
+
+    const image: unknown = texture.image ?? texture
+    const imageId = imageIds.get(image) ?? imageIds.size
+    imageIds.set(image, imageId)
+
+    if (texture.matrixAutoUpdate) texture.updateMatrix()
+    return [
+      `image:${imageId}`,
+      texture.channel,
+      texture.flipY,
+      texture.premultiplyAlpha,
+      texture.wrapS,
+      texture.wrapT,
+      texture.magFilter,
+      texture.minFilter,
+      texture.matrix.elements.join(','),
+    ].join(':')
+  })
+
+  return [resolution, MTOON_TEXTURE_SLOT_COLOR_SPACES[slot], ...layerKeys].join(
+    '|',
+  )
+}
+
+/**
  * 指定スロットについて、各パターンのイメージレイヤーを構築する
  * テクスチャがないマテリアルにはSLOT_DEFAULT_FILLに基づくダミーテクスチャを生成
  *
@@ -104,28 +166,18 @@ export function buildLayersForSlot(
 ): ImageMatrixPair[] {
   const layers: ImageMatrixPair[] = []
 
-  // どのマテリアルもこの種類のテクスチャを持たないなら、全面が単色になるので
-  // 島に分けて外側を埋める必要がない（描画と計画づくりを省く）
-  const hasAnyTexture = patternMappings.some(
-    (mapping) => materials[mapping.materialIndices[0]][slot],
-  )
-  const islandsFor = (i: number) =>
-    hasAnyTexture ? (patternIslands[i] ?? undefined) : undefined
-
   for (let i = 0; i < patternMappings.length; i++) {
     const mapping = patternMappings[i]
     const placement = patternPlacements[i]
 
-    // このパターンの最初のマテリアルを代表として使用
-    const representativeMaterialIndex = mapping.materialIndices[0]
-    const material = materials[representativeMaterialIndex]
+    const islands = patternIslands[i] ?? undefined
 
-    const texture = material[slot]
+    const texture = getPatternTexture(materials, mapping, slot)
     if (texture) {
       layers.push({
         image: texture,
         uvTransform: placement,
-        islands: islandsFor(i),
+        islands,
       })
     } else {
       // テクスチャを持たないマテリアルにはデフォルト色のダミーテクスチャを生成
@@ -136,7 +188,7 @@ export function buildLayersForSlot(
       layers.push({
         image: createSolidColorTexture(r, g, b, a),
         uvTransform: placement,
-        islands: islandsFor(i),
+        islands,
       })
     }
   }
@@ -147,6 +199,12 @@ export function buildLayersForSlot(
 /**
  * テクスチャ組み合わせパターンに基づいてアトラス画像を生成
  * 各スロットごとに、一意なパターンのテクスチャのみをアトラス化
+ *
+ * 次のスロットは GPU メモリとファイルサイズを使うだけなので合成しない:
+ * - 統合後のマテリアルが参照しないスロット
+ * - どのマテリアルもテクスチャを持たないスロット（結果に含まれず、シェーダーの参照も省ける）
+ * - 先に合成したスロットと絵柄が同じになるスロット（同じ Texture を共有する。
+ *   VRM では影色に本体色と同じ画像を指定したモデルが多い）
  *
  * @param materials - 全マテリアル配列
  * @param patternMappings - パターンとマテリアルのマッピング
@@ -186,9 +244,26 @@ export function generateAtlasImagesFromPatterns(
         })
       }
 
-      const atlasMap: Partial<AtlasImageMap> = {}
+      const atlasMap: AtlasImageMap = {}
+      const atlasByKey = new Map<string, Texture>()
+      const imageIds = new Map<unknown, number>()
 
       for (const slot of MTOON_TEXTURE_SLOTS) {
+        if (SLOTS_WITHOUT_ATLAS.has(slot)) continue
+
+        const textures = patternMappings.map((mapping) =>
+          getPatternTexture(materials, mapping, slot),
+        )
+        if (textures.every((texture) => !texture)) continue
+
+        const resolution = getSlotResolution(slot, options)
+        const atlasKey = buildAtlasKey(textures, slot, resolution, imageIds)
+        const sharedAtlas = atlasByKey.get(atlasKey)
+        if (sharedAtlas) {
+          atlasMap[slot] = sharedAtlas
+          continue
+        }
+
         const layers = buildLayersForSlot(
           materials,
           patternMappings,
@@ -197,7 +272,6 @@ export function generateAtlasImagesFromPatterns(
           patternIslands,
         )
 
-        const resolution = getSlotResolution(slot, options)
         const atlas = yield* await composeImagesToAtlas(layers, {
           width: resolution,
           height: resolution,
@@ -207,9 +281,10 @@ export function generateAtlasImagesFromPatterns(
         })
 
         atlasMap[slot] = atlas
+        atlasByKey.set(atlasKey, atlas)
       }
 
-      return ok(atlasMap as AtlasImageMap)
+      return ok(atlasMap)
     } finally {
       disposeIslands()
     }

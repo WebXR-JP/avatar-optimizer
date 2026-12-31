@@ -264,9 +264,9 @@ export class MToonAtlasNodeMaterial extends NodeMaterial
 
       if (descriptor.atlasedTextures)
       {
-        const prevMask = this._atlasTexturePresenceMask()
+        const prevLayout = this._atlasTextureLayout()
         this._setAtlasedTextures(descriptor.atlasedTextures)
-        if (this._atlasTexturePresenceMask() !== prevMask)
+        if (this._atlasTextureLayout() !== prevLayout)
         {
           this.needsUpdate = true
         }
@@ -413,11 +413,11 @@ export class MToonAtlasNodeMaterial extends NodeMaterial
   {
     // is〜 で始まるプロパティと _ で始まるプロパティは three のキャッシュキーに
     // 含まれないため、シェーダー構成に影響するものをここで加える。
-    // UBO 配列長（バケットサイズ × texelsPerSlot）が一致し、テクスチャ有無や
+    // UBO 配列長（バケットサイズ × texelsPerSlot）が一致し、テクスチャの割り当てや
     // アウトライン設定も同じマテリアル同士はシェーダーキャッシュを共有する。
     return (
       super.customProgramCacheKey() +
-      `mtoonAtlas:${this._parameterBucketSlots},${this._texelsPerSlot},${this._isOutline},${this._outlineWidthMode},${this._slotAttribute.name},`
+      `mtoonAtlas:${this._parameterBucketSlots},${this._texelsPerSlot},${this._isOutline},${this._outlineWidthMode},${this._slotAttribute.name},${this._atlasTextureLayout()},`
     )
   }
 
@@ -676,18 +676,29 @@ export class MToonAtlasNodeMaterial extends NodeMaterial
     return this._isOutline && this._outlineWidthMode !== 'none'
   }
 
-  private _atlasTexturePresenceMask(): number
+  /**
+   * アトラスの割り当て（どのスロットにあり、どのスロットどうしが同じテクスチャか）
+   *
+   * three は同じテクスチャを参照するスロットを、シェーダー内で 1 つのテクスチャにまとめる。
+   * そのシェーダーをスロットごとに別のテクスチャを持つマテリアルへ使い回すと、
+   * まとめられたスロットの絵柄が別スロットのものになるため、割り当てごとに区別する。
+   *
+   * @returns 各スロットについて、同じテクスチャを最初に使うスロットの番号（無ければ -）
+   */
+  private _atlasTextureLayout(): string
   {
-    return (
-      (this.map ? 1 : 0) |
-      (this.shadeMultiplyTexture ? 2 : 0) |
-      (this.shadingShiftTexture ? 4 : 0) |
-      (this.normalMap ? 8 : 0) |
-      (this.emissiveMap ? 16 : 0) |
-      (this.matcapTexture ? 32 : 0) |
-      (this.rimMultiplyTexture ? 64 : 0) |
-      (this.uvAnimationMaskTexture ? 128 : 0)
-    )
+    return [
+      this.map,
+      this.shadeMultiplyTexture,
+      this.shadingShiftTexture,
+      this.normalMap,
+      this.emissiveMap,
+      this.matcapTexture,
+      this.rimMultiplyTexture,
+      this.uvAnimationMaskTexture,
+    ]
+      .map((texture, _index, textures) => (texture ? textures.indexOf(texture) : '-'))
+      .join('')
   }
 
   private _setAtlasedTextures(atlases: AtlasedTextureSet): void

@@ -1,6 +1,6 @@
 import { BufferAttribute, BufferGeometry, InterleavedBufferAttribute, Mesh, Object3D, SkinnedMesh, SRGBColorSpace, Texture } from 'three'
 import { encode as encodePng16 } from 'fast-png'
-import { compressToKtx2 } from '@webxr-jp/texture-compression'
+import { compressToKtx2, UastcQuality } from '@webxr-jp/texture-compression'
 import type { Ktx2CompressionOptions } from '@webxr-jp/texture-compression'
 import type { MToonAtlasMaterialLike, ParameterBufferDescriptor } from '../types'
 import { canvasToPngBlob, createCanvas2D, isCanvas2D, isDrawableImage } from './canvas-utils'
@@ -788,9 +788,11 @@ export class MToonAtlasExporterPlugin
     // KTX2のDFD transferFunctionをsRGBにする。指定しないとリニア扱いになり、
     // 実GPUのBC7/ASTC等トランスコード経路でsRGB変換が二重適用され白く浮く
     const compressionOptions: Ktx2CompressionOptions = {
-      quality: this.textureCompressionOptions?.quality,
+      // compressToKtx2 の既定値（quality: 2, generateMipmaps: true）ではなく、
+      // optimizeModel の textureCompression と同じ既定値を使う
+      quality: this.textureCompressionOptions?.quality ?? UastcQuality.Fastest,
       compressionLevel: this.textureCompressionOptions?.compressionLevel,
-      generateMipmaps: this.textureCompressionOptions?.generateMipmaps,
+      generateMipmaps: this.textureCompressionOptions?.generateMipmaps ?? false,
       supercompression: this.textureCompressionOptions?.supercompression,
       srgb: texture.colorSpace === SRGBColorSpace,
     }

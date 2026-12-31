@@ -255,8 +255,11 @@ export const MTOON_TEXTURE_SLOT_COLOR_SPACES: Record<
 
 /**
  * テクスチャスロット名をキーにしたアトラス画像マップの型
+ *
+ * アトラスが不要なスロットのキーは無い。
+ * 絵柄が同じになるスロット同士は同じ Texture を共有する
  */
-export type AtlasImageMap = Record<MToonTextureSlot, Texture>
+export type AtlasImageMap = Partial<Record<MToonTextureSlot, Texture>>
 
 /**
  * テクスチャ組み合わせパターン
@@ -460,7 +463,9 @@ export type VRMLoaderError =
 export interface TextureCompressionOptions {
   /**
    * UASTC 品質レベル (0-4)
-   * @default 2 (Default)
+   *
+   * 上げるほど圧縮に時間がかかる（2048² のアトラス 3 枚で、0 は約 4 秒、2 は約 30 秒）
+   * @default 0 (Fastest)
    */
   quality?: UastcQuality
 

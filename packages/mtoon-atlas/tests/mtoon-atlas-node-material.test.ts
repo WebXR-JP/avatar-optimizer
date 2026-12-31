@@ -200,6 +200,34 @@ describe('MToonAtlasNodeMaterial', () =>
     expect(a.clone().customProgramCacheKey()).toBe(a.customProgramCacheKey())
   })
 
+  it('同じテクスチャを共有するスロットの組が違えば、キャッシュキーを分ける', () =>
+  {
+    // three は同じテクスチャのスロットをシェーダー内で 1 つにまとめるので、
+    // 別々のテクスチャを持つマテリアルに使い回すと影色が本体色になる
+    const shared = new Texture()
+    const createMaterial = (baseColor: Texture, shade: Texture) =>
+      new MToonAtlasNodeMaterial({
+        parameterBuffer: { ...createBufferDescriptor(), atlasedTextures: { baseColor, shade } },
+      })
+    const sharing = createMaterial(shared, shared)
+    const separate = createMaterial(new Texture(), new Texture())
+    expect(sharing.customProgramCacheKey()).not.toBe(separate.customProgramCacheKey())
+
+    // 共有のしかたが同じなら、テクスチャ自体が違ってもキャッシュを共有する
+    const otherShared = new Texture()
+    expect(createMaterial(otherShared, otherShared).customProgramCacheKey())
+      .toBe(sharing.customProgramCacheKey())
+
+    // 差し替えで共有のしかたが変わったら、シェーダーを作り直す
+    const version = sharing.version
+    sharing.setParameterBuffer({
+      ...createBufferDescriptor(),
+      atlasedTextures: { shade: new Texture() },
+    })
+    expect(sharing.version).toBeGreaterThan(version)
+    expect(sharing.customProgramCacheKey()).toBe(separate.customProgramCacheKey())
+  })
+
   it('clone でパラメータバッファ・アトラス・アウトライン設定が引き継がれる', () =>
   {
     const material = new MToonAtlasNodeMaterial({
